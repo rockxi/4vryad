@@ -90,6 +90,15 @@
 .account-list .muted {
   font-size: 14px;
 }
+.account-telegram {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.account-telegram svg {
+  flex-shrink: 0;
+  color: var(--blue);
+}
 .account-avatar {
   flex: 0 0 54px;
   display: grid;

@@ -11,9 +11,13 @@ interface AppOptions {
   production: boolean
   origin?: string
   alternateOrigin?: string
+  telegramToken?: string
 }
 
-export function createApp(pool: Pool, { production, origin, alternateOrigin }: AppOptions) {
+export function createApp(
+  pool: Pool,
+  { production, origin, alternateOrigin, telegramToken }: AppOptions,
+) {
   const app = express()
   const allowedOrigins = new Set([origin, alternateOrigin].filter((s): s is string => !!s))
   if (production) {
@@ -26,20 +30,28 @@ export function createApp(pool: Pool, { production, origin, alternateOrigin }: A
     app.set('trust proxy', 1) // Only nginx can reach the loopback-bound upstream.
   }
 
-  app.use(
+  const security = (mini: boolean) =>
     helmet({
+      frameguard: mini ? false : { action: 'deny' },
       strictTransportSecurity: production,
       contentSecurityPolicy: {
         directives: {
           'worker-src': ["'self'", 'blob:'],
           'connect-src': ["'self'", 'blob:', 'data:'],
           'img-src': ["'self'", 'data:', 'blob:'],
-          'frame-ancestors': ["'none'"],
+          'frame-ancestors': mini
+            ? ['https://web.telegram.org', 'https://webk.telegram.org', 'https://weba.telegram.org']
+            : ["'none'"],
           'upgrade-insecure-requests': production ? [] : null,
         },
       },
-    }),
-  )
+    })
+  const standard = security(false),
+    embedded = security(true)
+  app.use((req, res, next) => {
+    if (req.path === '/' && req.query.tg === '1') return embedded(req, res, next)
+    return standard(req, res, next)
+  })
 
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -71,7 +83,7 @@ export function createApp(pool: Pool, { production, origin, alternateOrigin }: A
     next()
   })
 
-  registerAccounts(app, pool, production)
+  registerAccounts(app, pool, production, telegramToken)
   registerRooms(app, pool)
   app.use('/api', (_, res) => {
     res.status(404).json({ error: 'Страница не найдена' })

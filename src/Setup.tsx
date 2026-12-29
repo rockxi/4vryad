@@ -17,6 +17,7 @@ import { levels, type Choice, type Level } from './game'
 import type { TimeControl } from '../shared/clock'
 import { ModeButton, modeText } from './Modes'
 import { request } from './api'
+import { miniApp } from './telegram'
 
 export function Chip({ color }: { color: Choice }) {
   return color === 'random' ? (
@@ -241,7 +242,9 @@ export function Waiting({ room, leave, busy }: { room: Room; leave: () => void; 
   async function copy(type: 'url' | 'code') {
     try {
       await navigator.clipboard.writeText(
-        type === 'url' ? location.origin + '/?room=' + room.code : room.code,
+        type === 'url'
+          ? (miniApp ? 'https://t.me/vryad4_bot?start=' : location.origin + '/?room=') + room.code
+          : room.code,
       )
       setCopied(type)
     } catch {

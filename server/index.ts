@@ -14,6 +14,7 @@ async function main() {
     production,
     origin: APP_ORIGIN,
     alternateOrigin: process.env.APP_ORIGIN_ALT,
+    telegramToken: process.env.TG_BOT_TOKEN,
   })
   await migrate(pool)
   if (production || ADMIN_EMAIL || ADMIN_PASSWORD) {

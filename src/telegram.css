@@ -1,0 +1,19 @@
+html[data-mini] {
+  --mini-top: calc(var(--safe-top, 0px) + var(--content-top, 0px));
+  --mini-bottom: calc(var(--safe-bottom, 0px) + var(--content-bottom, 0px));
+  --mini-left: calc(var(--safe-left, 0px) + var(--content-left, 0px));
+  --mini-right: calc(var(--safe-right, 0px) + var(--content-right, 0px));
+}
+html[data-mini] #root {
+  padding: var(--mini-top) var(--mini-right) var(--mini-bottom) var(--mini-left);
+}
+html[data-mini] .app {
+  min-height: calc(100dvh - var(--mini-top) - var(--mini-bottom));
+}
+html[data-mini] .expanded .table {
+  height: calc(100dvh - var(--mini-top) - var(--mini-bottom));
+}
+html[data-mini] .dialog {
+  top: calc(50% + (var(--mini-top) - var(--mini-bottom)) / 2);
+  max-height: calc(100dvh - var(--mini-top) - var(--mini-bottom) - 28px);
+}

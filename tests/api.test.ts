@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
@@ -16,6 +16,27 @@ const enabled =
   process.getuid?.() !== 0 &&
   ['initdb', 'pg_ctl'].every((bin) => spawnSync(bin, ['--version']).status === 0)
 const skip = enabled ? false : 'Run as a non-root user with PostgreSQL 14+ initdb and pg_ctl on PATH'
+
+// Simulates the sending side with an ephemeral bot token. The wire order differs
+// from the order of the signed fields, and includes the optional signature.
+const telegramToken = '123456789:' + randomBytes(24).toString('base64url')
+function telegramLaunch(user: unknown, authDate = String(Math.floor(Date.now() / 1000))) {
+  const fields = {
+    user: JSON.stringify(user),
+    signature: 'fixture_signature-ya',
+    query_id: 'example+/=',
+    auth_date: authDate,
+  }
+  const message = [
+    'auth_date=' + authDate,
+    'query_id=' + fields.query_id,
+    'signature=' + fields.signature,
+    'user=' + fields.user,
+  ].join('\n')
+  const key = createHmac('sha256', 'WebAppData').update(telegramToken).digest()
+  const hash = createHmac('sha256', key).update(message).digest('hex')
+  return { initData: new URLSearchParams({ ...fields, hash }).toString() }
+}
 
 test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
   // Use only a Unix socket in a private mkdtemp directory, never a user database.
@@ -66,7 +87,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     )
   }
 
-  function browser() {
+  function browser(base = url, observeCookies?: (headers: string[]) => void) {
     let cookie = ''
     return async (
       path: string,
@@ -74,7 +95,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       expected: number | number[] = 200,
       method = body ? 'POST' : 'GET',
     ) => {
-      const response = await fetch(url + path, {
+      const response = await fetch(base + path, {
         method,
         headers: { origin, cookie, 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
@@ -85,11 +106,15 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
         `${method} ${path} got ${response.status} ${raw}`,
       )
       const data = JSON.parse(raw)
-      assert.doesNotMatch(raw, /password|admin_bootstrap_hash|digest/)
+      assert.doesNotMatch(raw, /password|admin_bootstrap_hash|digest|telegram_?id|initData/i)
+      assert.ok(!raw.includes(telegramToken))
       if (!response.ok) assert.equal(typeof data.error, 'string')
-      const header = response.headers.get('set-cookie')
-      if (header) {
-        assert.match(header, /HttpOnly; Secure; SameSite=Lax/)
+      const cookies = response.headers.getSetCookie()
+      observeCookies?.(cookies)
+      for (const header of cookies) {
+        assert.match(header, /^__Host-four_session=/)
+        assert.match(header, /Path=\//)
+        assert.match(header, /HttpOnly; Secure; (Partitioned; SameSite=None|SameSite=Lax)/)
         cookie = header.split(';')[0]
       }
       return data
@@ -159,6 +184,8 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
   const bPath = '/admin/users/' + bobUser.id
   await t.test('credentials, session and roles', async () => {
     assert.equal(aliceUser.admin, false)
+    assert.equal(aliceUser.telegram, false)
+    assert.equal(adminUser.telegram, false)
     assert.equal(aliceUser.rating, 1200)
     assert.equal(aliceUser.email, a.email.toLowerCase())
     assert.deepEqual((await alice('/me')).user, aliceUser)
@@ -599,4 +626,197 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       assert.deepEqual((await root('/me')).user, user)
     },
   )
+
+  const telegramPath = '/auth/telegram'
+  const person = { id: 5_001_002_003, first_name: '  Анна\u200e\n Мария   ', username: 'ann' }
+  const launch = telegramLaunch(person)
+  await t.test('upgrading old email accounts keeps credentials and Telegram is opt-in', async () => {
+    await anon(telegramPath, launch, 503)
+    await pool.query(
+      'ALTER TABLE users DROP COLUMN telegram_id, ALTER COLUMN email SET NOT NULL, ALTER COLUMN password_hash SET NOT NULL',
+    )
+    await migrate(pool)
+    await migrate(pool)
+    assert.equal((await alice('/me')).user.id, aliceUser.id)
+    assert.equal((await root('/me')).user.telegram, false)
+    await assert.rejects(pool.query("INSERT INTO users(name) VALUES ('Missing credentials')"), {
+      code: '23514',
+    })
+  })
+
+  const telegramServer = createApp(pool, { production: true, origin, telegramToken }).listen(
+    0,
+    '127.0.0.1',
+  )
+  await once(telegramServer, 'listening')
+  t.after(() => {
+    telegramServer.close()
+  })
+  const telegramUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}/api`
+  const sessions = async (id: string) =>
+    (await pool.query('SELECT digest FROM sessions WHERE user_id=$1', [id])).rows
+
+  await t.test(
+    'Telegram rejects forged, malformed, expired and future launch data before signup',
+    async () => {
+      const request = browser(telegramUrl)
+      for (const body of [{}, { initData: 123 }, { initData: '' }, { user: person }]) {
+        await request(telegramPath, body, 400)
+      }
+      const now = Math.floor(Date.now() / 1000)
+      const { initData } = launch
+      for (const bad of [
+        { initData: initData.replace(String(person.id), '12345') },
+        { initData: initData.replace('fixture_signature', 'wrong_signature') },
+        { initData: initData.replace(/hash=.*/, 'hash=' + 'a'.repeat(64)) },
+        { initData: initData.replace(/hash=.*/, 'hash=ab') },
+        { initData: initData.split('&hash=')[0] },
+        { initData: initData + '&user=%7B%7D' },
+        { initData: initData + '&hash=00' },
+        { initData: initData + '&auth_date=' + now },
+        telegramLaunch(person, String(now - 3601)),
+        telegramLaunch(person, String(now + 120)),
+        telegramLaunch(person, 'abc'),
+        telegramLaunch(null),
+        telegramLaunch({ id: '1234' }),
+        telegramLaunch({ id: -5 }),
+        telegramLaunch({ id: 2 ** 53 }),
+        telegramLaunch({ id: 123, is_bot: true }),
+      ])
+        await request(telegramPath, bad, 401)
+      assert.equal((await request('/me')).user, null)
+      assert.equal((await pool.query('SELECT 1 FROM users WHERE telegram_id IS NOT NULL')).rowCount, 0)
+    },
+  )
+
+  await t.test(
+    'Telegram creates an independent passwordless identity and preserves profile edits and sessions',
+    async () => {
+      let cookies: string[] = []
+      const request = browser(telegramUrl, (headers) => {
+        cookies = headers
+      })
+      const { user } = await request(telegramPath, { ...launch, email: admin.email, admin: true })
+      assert.equal(cookies.length, 1)
+      assert.match(cookies[0], /Partitioned; SameSite=None/)
+      assert.equal(user.telegram, true)
+      assert.equal(user.admin, false)
+      assert.equal(user.email, null)
+      assert.equal(user.name, 'Анна Мария')
+      assert.notEqual(user.id, adminUser.id)
+      assert.deepEqual((await request('/me')).user, user)
+      const { rows } = await pool.query(
+        'SELECT telegram_id, email, password_hash FROM users WHERE id=$1',
+        [user.id],
+      )
+      assert.deepEqual(rows, [{ telegram_id: String(person.id), email: null, password_hash: null }])
+      const current = await sessions(user.id)
+      assert.equal(current.length, 1)
+      await request('/admin/users', undefined, 403)
+      await request(
+        '/profile',
+        { currentPassword: 'something', newPassword: 'another-one' },
+        400,
+        'PATCH',
+      )
+      const renamed = (await request('/profile', { name: 'AnnaTG' }, 200, 'PATCH')).user
+      assert.deepEqual(renamed, { ...user, name: 'AnnaTG' })
+      await migrate(pool)
+      for (const data of [launch, telegramLaunch({ id: person.id, first_name: 'Другой' })]) {
+        assert.deepEqual((await request(telegramPath, data)).user, renamed)
+        assert.equal(cookies.length, 0)
+      }
+      assert.deepEqual(await sessions(user.id), current)
+      const list = await root('/admin/users?q=AnnaTG')
+      assert.equal(list.total, 1)
+      assert.equal(list.users[0].telegram, true)
+      assert.equal(list.users[0].email, null)
+      const { room } = await request('/rooms', open)
+      assert.equal(room.host.id, user.id)
+      assert.equal(room.host.telegram, undefined)
+      await request('/rooms/' + room.code + '/leave', {})
+      await request('/logout', {})
+      assert.equal(cookies.length, 2)
+      assert.match(cookies[0], /SameSite=Lax/)
+      assert.match(cookies[1], /Partitioned; SameSite=None/)
+      assert.ok(cookies.every((header) => header.startsWith('__Host-four_session=;')))
+      assert.equal((await sessions(user.id)).length, 0)
+      assert.deepEqual((await request(telegramPath, launch)).user, renamed)
+    },
+  )
+
+  await t.test('Telegram account switching revokes only the previous browser session', async () => {
+    let cookies: string[] = []
+    const request = browser(telegramUrl, (headers) => {
+      cookies = headers
+    })
+    const credentials = signup('SameName')
+    const { user: original } = await request('/register', credentials)
+    assert.match(cookies[0], /SameSite=Lax/)
+    const other = browser(telegramUrl)
+    await other('/login', credentials)
+    const data = telegramLaunch({
+      id: person.id + 1,
+      first_name: ' ',
+      username: credentials.name,
+      email: credentials.email,
+    })
+    const { user: first } = await request(telegramPath, data)
+    assert.match(cookies[0], /^__Host-four_session=;.*SameSite=Lax/)
+    assert.match(cookies[1], /Partitioned; SameSite=None/)
+    assert.equal(first.name, original.name)
+    assert.notEqual(first.id, original.id)
+    assert.equal((await sessions(original.id)).length, 1)
+    assert.deepEqual((await other('/me')).user, original)
+    await request(telegramPath, { initData: 'bad' }, 401)
+    assert.deepEqual((await request('/me')).user, first)
+    const second = (await request(telegramPath, launch)).user
+    assert.notEqual(second.id, first.id)
+    assert.deepEqual((await request('/me')).user, second)
+    assert.equal((await sessions(first.id)).length, 0)
+    assert.equal((await sessions(second.id)).length, 2)
+    assert.deepEqual((await request(telegramPath, data)).user, first)
+    assert.equal((await sessions(second.id)).length, 1)
+  })
+
+  await t.test(
+    'simultaneous Telegram signup and admin moderation respect the verified identity',
+    async () => {
+      const first = browser(telegramUrl),
+        second = browser(telegramUrl)
+      const data = telegramLaunch({ id: person.id + 2, first_name: 'Я'.repeat(23) + '🐈' })
+      const results = await Promise.all([first(telegramPath, data), second(telegramPath, data)])
+      const { user } = results[0]
+      assert.equal(user.name, 'Я'.repeat(23))
+      assert.deepEqual(results[0], results[1])
+      const route = '/admin/users/' + user.id
+      for (const status of ['blocked', 'inactive']) {
+        const response = await root(route, { status }, 200, 'PATCH')
+        assert.equal(response.user.telegram, true)
+        assert.equal(response.user.status, status)
+        assert.equal((await first('/me')).user, null)
+        assert.equal((await second('/me')).user, null)
+        await first(telegramPath, launch)
+        await first(telegramPath, data, 403)
+        assert.equal((await first('/me')).user, null)
+        assert.equal((await sessions(user.id)).length, 0)
+      }
+      await root(route, { status: 'active' }, 200, 'PATCH')
+      assert.deepEqual((await first(telegramPath, data)).user, user)
+      await root(route, undefined, 200, 'DELETE')
+      assert.equal((await first('/me')).user, null)
+    },
+  )
+
+  await t.test('Telegram sign-in throttles excessive attempts per IP', async () => {
+    for (let n = 1; n <= 61; n++) {
+      const response = await fetch(telegramUrl + telegramPath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', origin, 'X-Forwarded-For': '192.0.2.42' },
+        body: '{"initData":"invalid"}',
+      })
+      await response.text()
+      assert.equal(response.status, n > 60 ? 429 : 401)
+    }
+  })
 })

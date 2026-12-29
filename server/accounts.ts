@@ -4,9 +4,10 @@ import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import type { Pool, PoolClient } from 'pg'
 import type { ProfileUpdate, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
+import { telegramIdentity } from './telegram.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses'
-const userColumns = `${playerColumns}, email, admin`
+const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram`
 const managedColumns = `${userColumns}, status, created_at as "createdAt"`
 const sessionDays = 30
 
@@ -101,6 +102,7 @@ async function updateProfile(pool: Pool, id: string, session: string, fields: Pr
       rows: [account],
     } = await pool.query("SELECT password_hash FROM users WHERE id=$1 AND status='active'", [id])
     if (!account) throw denied
+    if (!account.password_hash) throw new HttpError(400, 'Для входа через Telegram пароль не нужен')
     if (!(await passwordMatches(currentPassword, account.password_hash))) {
       throw new HttpError(400, 'Неверный текущий пароль')
     }
@@ -189,11 +191,29 @@ async function moderate(db: PoolClient, id: string, action: unknown) {
   return { user }
 }
 
-export function registerAccounts(app: Express, pool: Pool, secure: boolean) {
+function requireActive(status: string) {
+  if (status === 'blocked') throw new HttpError(403, 'Аккаунт заблокирован')
+  if (status !== 'active') throw new HttpError(403, 'Аккаунт деактивирован')
+}
+
+export function registerAccounts(app: Express, pool: Pool, secure: boolean, telegramToken?: string) {
   const cookie = secure ? '__Host-four_session' : 'four_session'
   const cookieOptions = { path: '/', sameSite: 'lax' as const, httpOnly: true, secure }
+  const telegramOptions = secure
+    ? { ...cookieOptions, sameSite: 'none' as const, partitioned: true }
+    : cookieOptions
+  const clearSession = (res: Response) => {
+    res.clearCookie(cookie, cookieOptions)
+    if (secure) res.clearCookie(cookie, telegramOptions)
+  }
   const sendSession = (res: Response, user: User, token: string) => {
-    res.cookie(cookie, token, { ...cookieOptions, maxAge: sessionDays * 86400_000 })
+    // Avoid two cookies with the same name when switching sign-in methods.
+    // Clear first for browsers which don't implement partitioning.
+    if (secure && digest(res.req) && res.locals.user?.telegram !== user.telegram) {
+      res.clearCookie(cookie, user.telegram ? cookieOptions : telegramOptions)
+    }
+    const options = user.telegram ? telegramOptions : cookieOptions
+    res.cookie(cookie, token, { ...options, maxAge: sessionDays * 86400_000 })
     res.json({ user })
   }
   const digest = (req: Request) => {
@@ -292,11 +312,53 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean) {
       )
       if (!record) throw denied
       const { status, ...user } = record
-      if (status === 'blocked') throw new HttpError(403, 'Аккаунт заблокирован')
-      if (status !== 'active') throw new HttpError(403, 'Аккаунт деактивирован')
+      requireActive(status)
       return { user, token: await issueSession(db, user.id) }
     })
     sendSession(res, session.user, session.token)
+  })
+
+  const telegramLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Слишком много попыток входа через Telegram. Повторите через минуту' },
+  })
+  app.post('/api/auth/telegram', telegramLimit, async (req, res) => {
+    const identity = telegramIdentity(req.body.initData, telegramToken)
+    const previous = res.locals.sessionKey
+    const session = await transaction(pool, async (db) => {
+      // Derive the default name only at signup. Never link by username or email.
+      await db.query(
+        'INSERT INTO users(name, telegram_id) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING',
+        [identity.name, identity.id],
+      )
+      const {
+        rows: [record],
+      } = await db.query(`SELECT ${userColumns}, status FROM users WHERE telegram_id=$1 FOR UPDATE`, [
+        identity.id,
+      ])
+      if (!record) throw new HttpError(401, 'Войдите в аккаунт заново')
+      const { status, ...user } = record
+      if (previous) {
+        const {
+          rows: [live],
+        } = await db.query(
+          'SELECT user_id FROM sessions WHERE digest=$1 AND expires_at>clock_timestamp() FOR UPDATE',
+          [previous],
+        )
+        if (!live) throw new HttpError(409, 'Сессия изменилась. Откройте игру заново')
+        if (live.user_id === user.id && status === 'active') return { user, status, token: null }
+        await db.query('DELETE FROM sessions WHERE digest=$1', [previous])
+      }
+      return { user, status, token: status === 'active' ? await issueSession(db, user.id) : null }
+    })
+    // Commit revocation even if a verified identity is currently blocked.
+    if (session.status !== 'active') clearSession(res)
+    requireActive(session.status)
+    if (session.token) sendSession(res, session.user, session.token)
+    else res.json({ user: session.user })
   })
 
   const profileLimit = rateLimit({
@@ -317,7 +379,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean) {
 
   app.post('/api/logout', async (req, res) => {
     await pool.query('DELETE FROM sessions WHERE digest=$1', [digest(req)])
-    res.clearCookie(cookie, cookieOptions)
+    clearSession(res)
     res.json({ ok: true })
   })
 

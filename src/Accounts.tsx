@@ -10,6 +10,7 @@ import {
   PencilSimpleIcon,
   ShieldCheckIcon,
   SignOutIcon,
+  TelegramLogoIcon,
   TrophyIcon,
   UsersIcon,
 } from '@phosphor-icons/react'
@@ -144,6 +145,16 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
   )
 }
 
+function AccountLogin({ user }: { user: User }) {
+  if (!user.telegram) return <div className="muted">{user.email}</div>
+  return (
+    <div className="muted account-telegram">
+      <TelegramLogoIcon weight="fill" size={17} aria-hidden="true" />
+      Вход через Telegram
+    </div>
+  )
+}
+
 export function Profile({
   user,
   onChange,
@@ -206,7 +217,7 @@ export function Profile({
         </div>
         <div>
           <strong>{user.name}</strong>
-          <div className="muted">{user.email}</div>
+          <AccountLogin user={user} />
         </div>
       </div>
       {editing ? (
@@ -226,7 +237,7 @@ export function Profile({
             </label>
           ) : (
             <>
-              <input type="hidden" name="email" autoComplete="username" value={user.email} />
+              <input type="hidden" name="email" autoComplete="username" value={user.email ?? ''} />
               <label>
                 Текущий пароль
                 <input
@@ -291,10 +302,12 @@ export function Profile({
               <PencilSimpleIcon size={19} weight="bold" />
               Изменить имя
             </button>
-            <button className="plain" onClick={() => edit('password')}>
-              <KeyIcon size={19} weight="bold" />
-              Сменить пароль
-            </button>
+            {!user.telegram && (
+              <button className="plain" onClick={() => edit('password')}>
+                <KeyIcon size={19} weight="bold" />
+                Сменить пароль
+              </button>
+            )}
           </div>
           <div className="account-stats">
             <div className="account-score">
@@ -547,7 +560,7 @@ export function Admin() {
                       <span className={'account-status ' + user.status}>{states[user.status]}</span>
                     )}
                   </div>
-                  <div className="muted">{user.email}</div>
+                  <AccountLogin user={user} />
                   {!user.admin &&
                     (pending?.user.id === user.id ? (
                       <div className="account-confirm">

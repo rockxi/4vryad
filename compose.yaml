@@ -30,6 +30,7 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN}
       APP_ORIGIN_ALT: ${APP_ORIGIN_ALT:-}
+      TG_BOT_TOKEN: ${TG_BOT_TOKEN:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
     healthcheck:
@@ -38,5 +39,21 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 4
+  bot:
+    profiles: [telegram]
+    build: ./bot
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${BOT_PORT:-8795}:3001"
+    volumes:
+      - bot_state:/var/lib/fourbot
+    environment:
+      TG_WEBHOOK_SECRET: ${TG_WEBHOOK_SECRET:-}
+      MINI_APP_URL: ${MINI_APP_URL:-https://4vryad.stroganovf.com/?tg=1}
 volumes:
   data:
+  bot_state:

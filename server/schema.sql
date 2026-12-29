@@ -1,8 +1,8 @@
 CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  email text UNIQUE NOT NULL,
+  email text UNIQUE,
   name text NOT NULL,
-  password_hash text NOT NULL,
+  password_hash text,
   admin boolean NOT NULL DEFAULT false,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'blocked', 'inactive')),
   rating integer NOT NULL DEFAULT 1200,
@@ -15,6 +15,23 @@ CREATE TABLE IF NOT EXISTS users (
 -- always the last one supplied by the environment. Preserve this baseline.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_bootstrap_hash text;
 UPDATE users SET admin_bootstrap_hash=password_hash WHERE admin AND admin_bootstrap_hash IS NULL;
+
+-- A Telegram identity is independent of all password accounts, including
+-- the administrator. Existing users keep their credentials and UUIDs.
+ALTER TABLE users
+  ALTER COLUMN email DROP NOT NULL,
+  ALTER COLUMN password_hash DROP NOT NULL,
+  ADD COLUMN IF NOT EXISTS telegram_id bigint UNIQUE;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='users'::regclass AND conname='users_auth_method') THEN
+    ALTER TABLE users ADD CONSTRAINT users_auth_method CHECK (
+      (telegram_id IS NULL AND email IS NOT NULL AND password_hash IS NOT NULL)
+      OR
+      (telegram_id IS NOT NULL AND telegram_id > 0 AND email IS NULL AND password_hash IS NULL AND NOT admin)
+    );
+  END IF;
+END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (admin) WHERE admin;
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE status = 'active';

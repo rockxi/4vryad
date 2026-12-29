@@ -47,6 +47,7 @@ import { CompactClocks } from './Clocks'
 import { ModePicker } from './Modes'
 import { control, type TimeControl } from '../shared/clock'
 import { Looks, looks, Wordmark } from './Looks'
+import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from './telegram'
 import './themes.css'
 
 const titles = {
@@ -60,7 +61,7 @@ const titles = {
   quit: 'Завершить игру?',
 }
 type DialogName = keyof typeof titles
-const invited = new URL(location.href).searchParams.get('room')?.toUpperCase() ?? ''
+const invited = (new URL(location.href).searchParams.get('room') ?? telegramRoom ?? '').toUpperCase()
 const invitation = /^[A-Z0-9]{6}$/.test(invited) ? invited : ''
 
 function App() {
@@ -148,6 +149,19 @@ function App() {
     return () => window.removeEventListener('keydown', escape)
   }, [modal])
   const playing = (!!local && !local.winner) || room?.status === 'playing'
+  useTelegram(
+    playing,
+    looks[skin].accent,
+    modal
+      ? close
+      : settings
+        ? () => customize(false)
+        : big
+          ? () => expand(false)
+          : !playing && match
+            ? home
+            : null,
+  )
   const showSmallClocks = (big || !!settings) && playing && match && match.mode !== 'classic'
   function home() {
     if (playing || busy) return
@@ -243,8 +257,11 @@ function App() {
   }
   async function me(afterLogin = false) {
     try {
+      const telegramUser = afterLogin ? null : await signInTelegram()
       const sentAt = Date.now()
       const state = await request<Api['GET /api/me']>('/api/me')
+      if (telegramUser && (telegramUser !== state.user?.id || !state.user.telegram))
+        throw Error('Не удалось сохранить вход. Откройте игру в приложении Telegram.')
       setUser(state.user)
       const previousResult =
         state.room?.status === 'finished' && (pending || inviteCode || (local && !local.winner))
@@ -277,7 +294,7 @@ function App() {
     }
   }
   useEffect(() => {
-    if (invitation) history.replaceState(null, '', location.pathname)
+    cleanLaunch()
     void me()
   }, [])
   useEffect(() => {
@@ -406,6 +423,7 @@ function App() {
           </button>
           <button
             className="float account"
+            disabled={miniApp && !ready}
             aria-label={user ? 'Мой профиль' : 'Войти'}
             onClick={() => open(user ? 'profile' : 'auth')}
           >

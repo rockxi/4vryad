@@ -11,7 +11,8 @@ export interface Player {
 }
 
 export interface User extends Player {
-  email: string
+  email: string | null
+  telegram: boolean
   admin: boolean
 }
 
@@ -59,6 +60,7 @@ export interface Api {
   'GET /api/me': { user: User | null; room: Room | null } // active room or an unseen timeout result
   'POST /api/register': { user: User } // { name, email, password }
   'POST /api/login': { user: User } // { email, password }
+  'POST /api/auth/telegram': { user: User } // { initData: string }
   'PATCH /api/profile': { user: User } // ProfileUpdate
   'POST /api/logout': { ok: true }
   'GET /api/leaderboard': { players: Player[] } // public, top 100
