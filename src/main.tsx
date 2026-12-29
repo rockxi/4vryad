@@ -23,7 +23,7 @@ import '@fontsource-variable/unbounded'
 import '@fontsource-variable/oswald'
 import '@fontsource-variable/onest'
 import './style.css'
-import { type Api, type Room, type User } from '../shared/api'
+import type { Api, RematchAction, Room, User } from '../shared/api'
 import { turn } from '../shared/game'
 import Board3D, { defaultModel, type Skin } from './board/Board3D'
 import { request, ApiError } from './api'
@@ -78,11 +78,20 @@ const watchLink =
   telegramRoom?.match(/^watch_([a-z0-9]{6})$/i)?.[1] ??
   ''
 
+const wideScreen = window.matchMedia('(min-width: 1024px) and (min-height: 540px)')
+// Large foldable phones and zoomed-out mobile WebViews can match the desktop width.
+const phone =
+  (navigator as Navigator & { userAgentData?: { mobile: boolean } }).userAgentData?.mobile ||
+  /iPhone|iPod|Android.*Mobile|Windows Phone/i.test(navigator.userAgent)
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [room, setRoom] = useState<Room | null>(null)
   const [watching, setWatching] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
+  const [wide, setWide] = useState(wideScreen.matches)
+  const [collapsed, setCollapsed] = useState(false)
+  const [dockTarget, setDockTarget] = useState<HTMLDivElement | null>(null)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
@@ -113,6 +122,19 @@ function App() {
   const ai = useLocal()
   const { local } = ai
   const match = room ?? local
+  const docked = wide && !phone && !match && !settings && !big
+  const showDock = docked && !collapsed
+  useEffect(() => {
+    const resize = () => setWide(wideScreen.matches)
+    wideScreen.addEventListener('change', resize)
+    return () => wideScreen.removeEventListener('change', resize)
+  }, [])
+  useEffect(() => {
+    if (docked && chatOpen) {
+      setCollapsed(false)
+      setChatOpen(false)
+    }
+  }, [docked, chatOpen])
   const moves = room?.moves ?? local?.moves.length ?? 0
   const previous = useRef(moves)
   const board = match?.board ?? demo
@@ -199,7 +221,7 @@ function App() {
       leave()
       return
     }
-    reset()
+    exitResult()
   }
   useEffect(() => {
     if (settings) {
@@ -224,6 +246,14 @@ function App() {
     }
   }, [match?.winner, room?.status])
   function accept(r: Room) {
+    if (room?.code === r.code && r.round > room.round) {
+      setChatOpen(false)
+      expand(false)
+      customize(false)
+      look('reset')
+      close()
+      notify('Реванш начался. Игроки поменялись цветами.')
+    }
     setRoom(r)
     setOffline(false)
     if (!watching && r.status === 'finished') {
@@ -276,21 +306,21 @@ function App() {
     }
     close()
   }
-  async function onlineAction(path: string, body: unknown = {}, newRoom = false) {
+  async function onlineAction(path: string, body: unknown, after?: 'enter' | 'exit') {
     if (busy || watching) return
     setBusy(true)
     const sentAt = Date.now()
     try {
       const { room: r } = await request<{ room: Room }>(path, body)
       setOffset(r.serverNow - (sentAt + Date.now()) / 2)
-      if (newRoom) {
+      if (after === 'enter') {
         setChatOpen(false)
         look('reset')
         ai.end()
         customize(false)
         setOnline(true)
       }
-      if (r.status === 'cancelled') {
+      if (r.status === 'cancelled' || (after === 'exit' && r.status === 'finished')) {
         reset()
         return
       }
@@ -316,9 +346,9 @@ function App() {
       await onlineAction(
         '/api/rooms',
         { hostColor: pick(choice), isPrivate: privateRoom, ...timeControl },
-        true,
+        'enter',
       )
-    else await onlineAction('/api/rooms/' + action + '/join', {}, true)
+    else await onlineAction('/api/rooms/' + action + '/join', {}, 'enter')
   }
   async function me(afterLogin = false) {
     try {
@@ -331,7 +361,7 @@ function App() {
       const previousResult =
         state.room?.status === 'finished' &&
         (pending || inviteCode || watchLink || (local && !local.winner))
-      if (state.room && previousResult) {
+      if (state.room?.reason === 'timeout' && previousResult) {
         const color =
           state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
         notify(
@@ -372,7 +402,8 @@ function App() {
     void me()
   }, [])
   useEffect(() => {
-    if (!room || busy || !['waiting', 'playing'].includes(room.status)) return
+    if (!room || busy || room.status === 'cancelled') return
+    if (!watching && room.status === 'finished' && room.canRematch === false) return
     let disposed = false,
       timer: number
     async function update(code: string) {
@@ -381,15 +412,36 @@ function App() {
         const { room: r } = await request<{ room: Room }>(
           '/api/rooms/' + code + (watching ? '/watch' : ''),
         )
-        if (disposed) return
-        if (r.mode !== 'classic') setOffset(r.serverNow - (sentAt + Date.now()) / 2)
-        if (r.moves !== room?.moves || r.status !== room.status) {
+        if (disposed || !room) return
+        const changedRound = r.round !== room.round
+        const changedOffer = r.rematch?.id !== room.rematch?.id
+        if (changedOffer || (r.status === 'playing' && r.mode !== 'classic'))
+          setOffset(r.serverNow - (sentAt + Date.now()) / 2)
+        if (
+          r.moves !== room.moves ||
+          r.status !== room.status ||
+          changedRound ||
+          changedOffer ||
+          r.canRematch !== room.canRematch
+        ) {
+          if (room.rematch && !r.rematch && !changedRound && r.status === 'finished') {
+            const expired = room.rematch.expiresAt <= r.serverNow
+            notify(
+              expired
+                ? 'Время на ответ истекло'
+                : r.canRematch === false
+                  ? 'Реванш больше недоступен'
+                  : room.rematch.by === user?.id
+                    ? 'Соперник отклонил реванш'
+                    : 'Предложение отозвано',
+            )
+          }
           accept(r)
-          if (room?.status === 'waiting' && r.status === 'playing') {
+          if (room.status === 'waiting' && r.status === 'playing') {
             customize(false)
             expand(false)
             close()
-          } else if (r.status !== 'playing') close()
+          } else if (r.status !== 'playing' && r.status !== room.status) close()
         }
         setOffline(false)
       } catch (error) {
@@ -405,10 +457,13 @@ function App() {
       if (!disposed)
         timer = window.setTimeout(
           () => update(code),
-          document.hidden ? 3500 : room?.mode === 'classic' ? 1100 : 500,
+          document.hidden ? 3500 : room?.status === 'finished' || room?.mode === 'classic' ? 1100 : 500,
         )
     }
-    timer = window.setTimeout(() => update(room.code), room.mode === 'classic' ? 850 : 400)
+    timer = window.setTimeout(
+      () => update(room.code),
+      room.status === 'finished' || room.mode === 'classic' ? 850 : 400,
+    )
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -428,12 +483,31 @@ function App() {
       notify('В стопке уже пять фишек')
       return
     }
-    if (room) void onlineAction('/api/rooms/' + room.code + '/move', { cell, moves })
+    if (room) void onlineAction('/api/rooms/' + room.code + '/move', { cell, moves, round: room.round })
     else ai.move(cell)
+  }
+  function rematch(action: RematchAction, after?: 'exit') {
+    if (!room || room.status !== 'finished' || watching) return
+    const body =
+      action === 'offer'
+        ? { action, round: room.round }
+        : { action, round: room.round, offerId: room.rematch?.id }
+    void onlineAction('/api/rooms/' + room.code + '/rematch', body, after)
+  }
+  function exitResult() {
+    if (busy) return
+    if (!watching && room?.status === 'finished' && room.rematch) {
+      // Don't abandon a live game if acceptance raced with the exit button.
+      const action = room.rematch.by === user?.id ? 'cancel' : 'decline'
+      rematch(action, 'exit')
+      return
+    }
+    reset()
   }
   function leave() {
     if (watching) return reset()
-    if (room) void onlineAction('/api/rooms/' + room.code + '/leave', { status: room.status })
+    if (room)
+      void onlineAction('/api/rooms/' + room.code + '/leave', { status: room.status, round: room.round })
     else reset()
   }
 
@@ -479,8 +553,26 @@ function App() {
               user={user}
               serverOffsetMs={serverOffsetMs}
               room={room}
-              open={chatOpen}
-              toggle={setChatOpen}
+              docked={docked}
+              dockTarget={dockTarget}
+              open={docked ? showDock : chatOpen}
+              toggle={docked ? (next) => setCollapsed(!next) : setChatOpen}
+              rematchNotice={
+                room?.rematch &&
+                room.rematch.by !== user?.id && (
+                  <button
+                    className="rematch-notice"
+                    type="button"
+                    onClick={() => {
+                      setChatOpen(false)
+                      customize(false)
+                      expand(false)
+                    }}
+                  >
+                    Соперник предлагает реванш →
+                  </button>
+                )
+              }
               login={() => {
                 setChatOpen(false)
                 open('auth')
@@ -523,7 +615,7 @@ function App() {
           </button>
         </div>
       </header>
-      <main className={match && !settings ? 'in-game' : ''}>
+      <main className={match && !settings ? 'in-game' : showDock ? 'with-chat' : ''}>
         <aside>
           {settings === 'looks' ? (
             <Looks
@@ -561,7 +653,8 @@ function App() {
               moves={moves}
               busy={busy}
               quit={() => open('quit')}
-              reset={reset}
+              reset={exitResult}
+              rematch={rematch}
               replay={() => {
                 ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
                 look('reset')
@@ -670,6 +763,7 @@ function App() {
             </div>
           </div>
         </div>
+        {showDock && <div className="home-chat-slot" ref={setDockTarget} />}
       </main>
       {modal && (
         <Dialog.Root

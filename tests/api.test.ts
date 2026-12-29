@@ -87,6 +87,10 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     assert.deepEqual(next, { ...previous, serverNow: next.serverNow })
   }
 
+  function spectatorView({ canRematch, rematch, ...position }: Room) {
+    return position
+  }
+
   async function elapse(code: string, ms: number) {
     // Simulate elapsed wall time only in this test's disposable cluster.
     await pool.query(
@@ -233,6 +237,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       const cancelled = await alice('/rooms/' + room.code + '/leave', {})
       assert.equal(cancelled.room.reason, 'cancel')
       assert.equal(cancelled.room.hostDelta, 0)
+      await alice('/rooms/' + room.code + '/rematch', { action: 'offer', round: 1 }, 409)
       assert.equal((await alice('/me')).room, null)
     },
   )
@@ -327,11 +332,16 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     await pool.query(`ALTER TABLE rooms
       DROP CONSTRAINT rooms_valid_reason,
       ADD CONSTRAINT rooms_reason_check CHECK(reason IN ('line','draw','resign','cancel','moderation')),
-      DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock`)
+      DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock,
+      DROP COLUMN round, DROP COLUMN rematch_open, DROP COLUMN rematch_id,
+      DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at;
+      ALTER TABLE unseen_timeout DROP COLUMN round;
+      DROP TABLE room_rounds`)
     await migrate(pool)
     await migrate(pool)
     samePosition((await alice('/me')).room, played)
     assert.equal(played.mode, 'classic')
+    assert.equal(played.round, 1)
     assert.deepEqual(played.clock, { white: 0, black: 0, startedAt: null })
     await bob(path + '/leave', {})
   })
@@ -1060,7 +1070,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       assert.equal(live.host.name, 'WatchHost')
       assert.equal(live.guest.name, 'WatchGuest')
       assert.equal(live.board, undefined)
-      samePosition((await anon(watching)).room, joined)
+      samePosition((await anon(watching)).room, spectatorView(joined))
       await anon(path, undefined, 401)
       await root(path + '/move', { cell: 1, moves: 0 }, 403)
       await root(path + '/leave', {}, 403)
@@ -1087,6 +1097,179 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       await anon(privatePath + '/watch', undefined, 404)
     },
   )
+
+  async function rematchRoom(name: string, options: object = open) {
+    const { request: host } = await chatPlayer(name + 'Host')
+    const { request: guest } = await chatPlayer(name + 'Guest')
+    const { room } = await host('/rooms', options)
+    const path = '/rooms/' + room.code
+    return { host, guest, path, rematch: path + '/rematch', code: room.code }
+  }
+
+  const offer = { action: 'offer', round: 1 }
+  await t.test('only the two players can manage an offer after a completed game', async () => {
+    const { host, guest, path, rematch } = await rematchRoom('Offer')
+    await host(rematch, offer, 409)
+    await guest(path + '/join', {})
+    await guest(rematch, offer, 409)
+    const ended: Room = (await guest(path + '/leave', { round: 1 })).room
+    assert.equal(ended.round, 1)
+    assert.equal(ended.canRematch, true)
+    await anon(rematch, offer, 401)
+    await root(rematch, offer, 403)
+    for (const body of [{ action: 'offer' }, { ...offer, round: '1' }, { ...offer, action: 'play' }])
+      await host(rematch, body, 400)
+    const offered: Room = (await host(rematch, offer)).room
+    assert.ok(offered.rematch)
+    assert.equal(offered.rematch.by, ended.host.id)
+    const lifetime = offered.rematch.expiresAt - offered.serverNow
+    assert.ok(lifetime > 110_000 && lifetime <= 120_000)
+    await migrate(pool)
+    for (const request of [host, guest]) samePosition((await request('/me')).room, offered)
+    samePosition((await anon(path + '/watch')).room, spectatorView(offered))
+    const reply = { round: 1, offerId: offered.rematch.id }
+    const accept = { ...reply, action: 'accept' }
+    await root(rematch, accept, 403)
+    await host(rematch, accept, 403)
+    await host(rematch, { ...reply, action: 'decline' }, 403)
+    await guest(rematch, { ...reply, action: 'cancel' }, 403)
+    await host(rematch, offer, 409)
+    await guest(rematch, offer, 409)
+    samePosition((await guest(rematch, { ...reply, action: 'decline' })).room, ended)
+    assert.equal((await host('/me')).room, null)
+    await guest(rematch, accept, 409)
+
+    const next = (await host(rematch, offer)).room.rematch
+    assert.notEqual(next.id, reply.offerId)
+    await guest(rematch, accept, 409)
+    await guest(rematch, { action: 'accept', round: 1 }, 409)
+    samePosition((await host(rematch, { action: 'cancel', round: 1, offerId: next.id })).room, ended)
+    assert.equal((await guest('/me')).room, null)
+  })
+
+  await t.test('concurrent accepts swap colours once and preserve the result and chat', async () => {
+    const { host, guest, path, rematch, code } = await rematchRoom('Replay', {
+      ...hidden,
+      mode: 'blitz',
+      seconds: 60,
+    })
+    const opening: Room = (await guest(path + '/join', {})).room
+    await elapse(code, 5000)
+    for (const [moves, cell] of [0, 24, 1, 24, 2, 24, 3].entries())
+      await (moves % 2 ? host : guest)(path + '/move', { round: 1, moves, cell })
+    const first: Room = (await host(path)).room
+    assert.equal(first.reason, 'line')
+    assert.equal(first.hostDelta, -16)
+    const fields = `round,host_color,board,moves,last_cell,line,winner,reason,host_delta,clock,
+                    created_at,finished_at`
+    const prior = await pool.query(`SELECT ${fields} FROM rooms WHERE code=$1`, [code])
+    const { message } = await guest(path + '/chat', { text: 'Ещё партию?' })
+    const { id: offerId } = (await guest(rematch, offer)).room.rematch
+    const accept = { action: 'accept', round: 1, offerId }
+    const attempts = await Promise.all([0, 1].map(() => host(rematch, accept, [200, 409])))
+    assert.equal(attempts.filter((result) => result.error).length, 1)
+    const next: Room = attempts.find((result) => result.room).room
+    assert.ok(next.clock.startedAt && next.clock.startedAt >= first.serverNow)
+    samePosition(next, {
+      ...opening,
+      round: 2,
+      host: first.host,
+      guest: first.guest,
+      hostColor: 'white',
+      createdAt: next.createdAt,
+      clock: { white: 60_000, black: 60_000, startedAt: next.clock.startedAt },
+    })
+    samePosition((await guest('/me')).room, next)
+    const history = await pool.query(`SELECT ${fields} FROM room_rounds WHERE code=$1`, [code])
+    assert.deepEqual(history.rows, prior.rows)
+    assert.deepEqual(await feed(host, path + '/chat'), [message])
+    await root(path + '/chat', undefined, 403)
+    await anon(path + '/watch', undefined, 404)
+
+    // Move counts and status match again, so only the round distinguishes stale requests.
+    for (const round of [1, undefined]) {
+      await host(path + '/move', { round, moves: 0, cell: 12 }, 409)
+      await guest(path + '/leave', { round, status: 'playing' }, 409)
+    }
+    samePosition((await host(path)).room, next)
+    await host(path + '/move', { round: 2, moves: 0, cell: 12 })
+    const second: Room = (await guest(path + '/leave', { round: 2 })).room
+    assert.equal(second.host.wins, 1)
+    assert.equal(second.host.losses, 1)
+    assert.equal(second.hostDelta, 17)
+    assert.equal(second.host.rating, first.host.rating + second.hostDelta)
+    assert.equal(second.guest?.rating, first.guest!.rating - second.hostDelta)
+    await host(rematch, offer, 409)
+    samePosition((await guest(path)).room, second)
+
+    const again = (await host(rematch, { action: 'offer', round: 2 })).room.rematch
+    const third = (await guest(rematch, { action: 'accept', round: 2, offerId: again.id })).room
+    assert.equal(third.round, 3)
+    assert.equal(third.hostColor, opening.hostColor)
+    assert.deepEqual(third.host, second.host)
+    await guest(path + '/move', { round: 1, moves: 0, cell: 0 }, 409)
+    await host(path + '/leave', { round: 3 })
+  })
+
+  await t.test('a rematch after timeout resets both clocks and clears pending results', async () => {
+    const { host, guest, path, rematch, code } = await rematchRoom('Timeout', {
+      ...open,
+      mode: 'timed',
+      seconds: 15,
+    })
+    await guest(path + '/join', {})
+    await elapse(code, 16_000)
+    await expireRooms(pool)
+    const { room } = await host(rematch, offer)
+    assert.equal(room.reason, 'timeout')
+    const accept = { action: 'accept', round: 1, offerId: room.rematch.id }
+    const next: Room = (await guest(rematch, accept)).room
+    assert.equal(next.hostColor, 'black')
+    assert.equal(next.round, 2)
+    assert.ok(next.clock.startedAt && next.clock.startedAt >= room.serverNow)
+    assert.deepEqual(next.clock, { white: 15_000, black: 15_000, startedAt: next.clock.startedAt })
+    samePosition((await anon(path + '/watch')).room, spectatorView(next))
+    await guest(path + '/leave', { round: 2 })
+    for (const request of [host, guest]) assert.equal((await request('/me')).room, null)
+  })
+
+  await t.test('offers expire and starting another game closes the old room to rematches', async () => {
+    const { host, guest, path, rematch, code } = await rematchRoom('Unavailable')
+    await guest(path + '/join', {})
+    const ended = (await host(path + '/leave', { round: 1 })).room
+    const invite = async () => ({
+      action: 'accept',
+      round: 1,
+      offerId: (await host(rematch, offer)).room.rematch.id,
+    })
+    const expired = await invite()
+    await pool.query("UPDATE rooms SET rematch_expires_at=now()-interval '1 second' WHERE code=$1", [
+      code,
+    ])
+    assert.equal((await guest('/me')).room, null)
+    await guest(rematch, expired, 409)
+    samePosition((await host(path)).room, ended)
+
+    const busy = await invite()
+    const other = (await host('/rooms', hidden)).room
+    await guest(rematch, busy, 409)
+    await guest(rematch, offer, 409)
+    await host('/rooms/' + other.code + '/leave', { round: 1 })
+    await guest(rematch, busy, 409)
+    await guest(rematch, offer, 409)
+    samePosition((await guest(path)).room, { ...ended, canRematch: false })
+  })
+
+  await t.test('blocking the sender invalidates an outstanding rematch', async () => {
+    const { host, guest, path, rematch } = await rematchRoom('Blocked')
+    await guest(path + '/join', {})
+    const ended = (await host(path + '/leave', { round: 1 })).room
+    const { id: offerId } = (await host(rematch, offer)).room.rematch
+    await root('/admin/users/' + ended.host.id, { status: 'blocked' }, 200, 'PATCH')
+    await guest(rematch, { action: 'accept', round: 1, offerId }, 409)
+    await guest(rematch, offer, 409)
+    samePosition((await guest(path)).room, { ...ended, canRematch: false })
+  })
 
   async function linkPair(n: number) {
     const mail = browser(telegramUrl)
@@ -1244,6 +1427,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       await rival(path + '/join', {})
       const { message } = await mail(path + '/chat', { text: 'Привет!' })
       await rival(path + '/leave', {})
+      const { id: offerId } = (await rival(path + '/rematch', offer)).room.rematch
       await mini('/link/confirm', { token: stale.token, keep: 'telegram' }, 409)
       const single = (await rival('/chat', { text: '@' + email.name })).message
       const both = (await rival('/chat', { text: '@' + email.name + ' @' + telegram.name })).message
@@ -1261,6 +1445,8 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       assert.deepEqual((await mail('/login', credentials)).user, user)
       assert.deepEqual((await browser(telegramUrl)(telegramPath, proof)).user, user)
       assert.equal((await mini(path)).room.host.id, user.id)
+      await mini(path + '/rematch', { action: 'accept', round: 1, offerId }, 409)
+      assert.equal((await rival('/me')).room, null)
       const [saved] = await feed(mail, path + '/chat')
       assert.equal(saved.id, message.id)
       assert.equal(saved.author.id, user.id)

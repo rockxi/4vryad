@@ -81,9 +81,19 @@ test('public @mentions, private match messages and read-only spectators on phone
       await button(anonymous, 'Войти').click()
       await expect(viewer.getByLabel('Email')).toBeVisible()
       await button(viewer, 'Закрыть').click()
-      const chat = await openChat(host, 'Общий чат')
+      await host.bringToFront()
+      const chat = host.getByRole('complementary', { name: 'Общий чат' })
+      await expect(chat).toBeVisible()
+      await expect(host.locator('.chat-shade')).toHaveCount(0)
+      await expect(chat.getByRole('textbox')).not.toBeFocused()
       const bounds = await chat.boundingBox()
       expect(bounds!.x).toBeGreaterThan(800)
+      const table = await host.locator('.table').boundingBox()
+      expect(bounds!.x).toBeGreaterThan(table!.x + table!.width)
+      await button(chat, 'Свернуть чат').click()
+      await expect(chat).toBeHidden()
+      await button(host, 'Общий чат').click()
+      await expect(chat).toBeVisible()
       const field = chat.getByLabel('Сообщение', { exact: true })
       await field.fill('@' + second.slice(0, 7))
       const person = chat.getByRole('option', { name: second })
@@ -93,7 +103,7 @@ test('public @mentions, private match messages and read-only spectators on phone
       await field.pressSequentially('test')
       await button(chat, 'Отправить').click()
       await expect(chat.locator('mark').last()).toHaveText('@' + second)
-      await button(chat, 'Закрыть').click()
+      await button(chat, 'Свернуть чат').click()
       await guest.bringToFront()
       await expect(guest.locator('.chat-badge')).toHaveText('@', { timeout: 13000 })
       await guest.reload()
@@ -164,18 +174,40 @@ test('public @mentions, private match messages and read-only spectators on phone
     await test.step('chat stays between the players, the watcher follows the game until the result', async () => {
       const privateText = 'Привет, соперник! ' + suffix
       const party = await openChat(host, 'Чат партии')
+      await expect(button(party, 'Приватный')).toHaveAttribute('aria-pressed', 'true')
       await expect(party.getByRole('log')).not.toContainText('@' + second)
       await expect(party.getByRole('timer')).toHaveAttribute('data-active', 'true')
       await expect(party.getByText('Ход соперника')).toBeVisible()
       await party.getByLabel('Сообщение', { exact: true }).fill(privateText)
+      await button(party, 'Общий').click()
+      await expect(button(party, 'Общий')).toHaveAttribute('aria-pressed', 'true')
+      await expect(party.getByRole('timer')).toBeVisible()
+      await expect(party.getByRole('log')).toContainText('@' + second)
+      await expect(party.getByLabel('Сообщение', { exact: true })).toHaveValue('')
+      const publicText = 'Всем привет ' + suffix
+      await party.getByLabel('Сообщение', { exact: true }).fill(publicText)
+      await button(party, 'Приватный').click()
+      await expect(party.getByLabel('Сообщение', { exact: true })).toHaveValue(privateText)
       await button(party, 'Отправить').click()
       await expect(party.getByRole('log')).toContainText(privateText)
+      await button(party, 'Общий').click()
+      await expect(party.getByRole('log')).not.toContainText(privateText)
+      await expect(party.getByLabel('Сообщение', { exact: true })).toHaveValue(publicText)
+      await button(party, 'Отправить').click()
+      await expect(party.getByRole('log')).toContainText(publicText)
+      await button(party, 'Приватный').click()
+      await expect(party.getByRole('log')).not.toContainText(publicText)
       await button(party, 'Закрыть').click()
       const path = '/api/rooms/' + code
       expect((await viewer.request.get(path + '/chat')).status()).toBe(401)
       expect((await request.get(path + '/chat')).status()).toBe(403)
       expect(await (await viewer.request.get('/api/chat')).text()).not.toContain(privateText)
       const reply = await openChat(guest, 'Чат партии')
+      await expect(reply.getByRole('log')).toContainText(privateText)
+      await button(reply, 'Общий').tap()
+      await expect(reply.getByRole('log')).toContainText(publicText)
+      await expect(reply.getByRole('log')).not.toContainText(privateText)
+      await button(reply, 'Приватный').tap()
       await expect(reply.getByRole('log')).toContainText(privateText)
       await button(reply, 'Закрыть').tap()
       await guest.locator('canvas.board-scene').tap()
@@ -186,6 +218,50 @@ test('public @mentions, private match messages and read-only spectators on phone
       expect((await host.request.post(path + '/leave', { data: {} })).ok()).toBe(true)
       await expect(viewer.getByRole('heading', { name: 'Белые победили' })).toBeVisible()
       await expect(viewer.getByText('Чёрные сдались.')).toBeVisible()
+      await expect(button(viewer, 'Предложить реванш')).toHaveCount(0)
+      await expect(button(guest, 'Предложить реванш')).toBeVisible()
+      await openChat(guest, 'Чат партии')
+      await button(host, 'Предложить реванш').click()
+      await expect(button(host, 'Отозвать предложение')).toBeVisible()
+      await guest.locator('.rematch-notice').tap()
+      await expect(button(guest, 'Принять реванш')).toBeVisible()
+      await guest.setViewportSize({ width: 320, height: 568 })
+      for (const action of ['Принять реванш', 'Отклонить']) {
+        await expect(button(guest, action)).toBeInViewport({ ratio: 1 })
+      }
+      await button(guest, 'Отклонить').tap()
+      await guest.setViewportSize({ width: 375, height: 740 })
+      await expect(button(host, 'Предложить реванш')).toBeVisible()
+      await button(guest, 'Предложить реванш').tap()
+      await expect(button(host, 'Принять реванш')).toBeVisible()
+      await button(guest, 'Отозвать предложение').tap()
+      await expect(button(host, 'Предложить реванш')).toBeVisible()
+      await button(host, 'Предложить реванш').click()
+      await expect(button(guest, 'Принять реванш')).toBeVisible()
+      await Promise.all([host.reload(), guest.reload()])
+      await expect(button(host, 'Отозвать предложение')).toBeVisible()
+      await button(guest, 'Принять реванш').tap()
+      await expect(host.getByRole('heading', { name: 'Ваш ход' })).toBeVisible()
+      await expect(guest.getByRole('heading', { name: 'Ход соперника' })).toBeVisible()
+      await expect(viewer.getByRole('heading', { name: 'Ход белых' })).toBeVisible()
+      await expect(viewer.locator('.player.active')).toContainText(first)
+      const replay: Room = (await (await host.request.get(path)).json()).room
+      expect(replay).toMatchObject({
+        code,
+        round: 2,
+        status: 'playing',
+        moves: 0,
+        hostColor: 'white',
+        mode: 'blitz',
+      })
+      const continued = await openChat(host, 'Чат партии')
+      await expect(continued.getByRole('log')).toContainText(privateText)
+      await button(continued, 'Закрыть').click()
+      await host.bringToFront()
+      await host.locator('canvas.board-scene').click()
+      await expect(guest.getByText('Ход 2', { exact: true })).toBeVisible()
+      expect((await guest.request.post(path + '/leave', { data: { round: 2 } })).ok()).toBe(true)
+      await expect(viewer.getByRole('heading', { name: 'Белые победили' })).toBeVisible()
       await button(viewer, 'Выйти из просмотра').click()
       await expect(viewer).not.toHaveURL(/watch=/)
       expect(await (await viewer.request.get('/api/watch')).text()).not.toContain(code)
@@ -211,5 +287,55 @@ test('public @mentions, private match messages and read-only spectators on phone
     for (const id of players)
       expect.soft((await request.delete('/api/admin/users/' + id)).ok()).toBe(true)
     await request.post('/api/logout', { data: {} })
+  }
+})
+
+test('home chat is a nonmodal side panel only on wide screens and stays closed on phones', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  const panel = page.getByRole('complementary', { name: 'Общий чат' })
+  await expect(panel).toBeVisible()
+  await expect(page.locator('.chat-shade')).toHaveCount(0)
+  await button(page, 'Онлайн').click()
+  await expect(button(page, 'Создать комнату')).toBeVisible()
+  await expect(panel).toBeVisible()
+  await page.setViewportSize({ width: 768, height: 768 })
+  await expect(panel).toBeHidden()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(button(page, 'Общий чат')).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await expect(panel).toBeVisible()
+  await button(panel, 'Свернуть чат').click()
+  await expect(panel).toBeHidden()
+  await button(page, 'Общий чат').click()
+  await expect(panel).toBeVisible()
+  const phone = await browser.newPage({
+    baseURL,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 812 },
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1',
+  })
+  try {
+    await phone.goto('/')
+    for (const [width, height] of [
+      [375, 812],
+      [844, 390],
+      [1080, 640],
+    ]) {
+      await phone.setViewportSize({ width, height })
+      await expect(button(phone, 'Общий чат')).toBeVisible()
+      await expect(phone.locator('.chat-panel')).toHaveCount(0)
+    }
+    const drawer = await openChat(phone, 'Общий чат')
+    await button(drawer, 'Закрыть').tap()
+    await expect(drawer).toBeHidden()
+  } finally {
+    await phone.close()
   }
 })

@@ -229,3 +229,204 @@ button.live-room {
     max-height: max(153px, calc(100dvh - 556px));
   }
 }
+
+/* On wide screens the chat shares the lobby row with setup and the board. */
+.app:has(.with-chat) {
+  padding-inline: clamp(22px, 3vw, 72px);
+}
+main.with-chat {
+  max-width: 1640px;
+  align-content: center;
+  grid-template-columns: clamp(300px, 26.5vw, 392px) minmax(0, 1fr) clamp(280px, 24vw, 368px);
+  gap: clamp(14px, 1.6vw, 32px);
+}
+.home-chat-slot {
+  position: relative;
+  min-width: 0;
+  align-self: stretch;
+  min-height: 0;
+}
+.home-chat-slot .chat-panel.chat-docked {
+  position: absolute;
+  inset: 0;
+}
+.home-chat-slot .chat-guest {
+  text-wrap: balance;
+}
+.with-chat .stage {
+  min-height: 0;
+}
+.with-chat .table {
+  container-type: inline-size;
+}
+@container (width < 495px) {
+  .with-chat .tools .drag {
+    display: none;
+  }
+}
+@media (max-width: 1279px) {
+  .with-chat .setup {
+    padding-inline: 18px;
+  }
+  .with-chat .options button {
+    font-size: 14px;
+    gap: 5px;
+  }
+  .with-chat .segments button,
+  .with-chat .mode-select {
+    font-size: 15px;
+    gap: 6px;
+  }
+  .with-chat .mode-select {
+    padding-inline: 10px;
+  }
+  .with-chat .mode-select small,
+  .with-chat .roomsButton button {
+    font-size: 13px;
+  }
+}
+@media (max-height: 720px) {
+  .with-chat .mascot {
+    width: 20%;
+    bottom: calc(100% - 24px);
+  }
+}
+
+.rematch-status {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 10px;
+  align-items: center;
+  font-weight: 850;
+}
+.rematch-status small {
+  grid-column: 1/-1;
+  color: var(--muted);
+  font-weight: 700;
+}
+.rematch-status [role='timer'] {
+  padding: 5px 10px;
+  border-radius: var(--radius, 12px);
+  background: var(--pale);
+  color: var(--blue);
+  font: 650 16px/1.3 var(--pop);
+  font-variant-numeric: tabular-nums;
+}
+.rematch-notice {
+  min-height: 40px;
+  padding: 7px 10px;
+  margin-top: 4px;
+  background: var(--pale);
+  color: var(--blue);
+  border-radius: var(--radius, 12px);
+}
+.match-actions.rematch-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.rematch-actions button {
+  white-space: normal;
+  padding-inline: 8px;
+  min-width: 0;
+}
+.rematch-actions .plain {
+  padding-block: 3px;
+}
+@media (max-width: 609px) and (min-height: 531px) {
+  .app:not(.expanded) main:has(.rematch-actions) {
+    gap: 16px;
+  }
+  .app:not(.expanded) main:has(.rematch-actions) .stage {
+    max-height: max(146px, calc(100dvh - 490px - var(--mini-top, 0px) - var(--mini-bottom, 0px)));
+  }
+  .match:has(.rematch-actions) {
+    gap: 10px;
+  }
+}
+@media (max-height: 690px) {
+  .rematch-actions button {
+    min-height: 38px;
+    padding-block: 6px;
+  }
+  .match-actions.rematch-actions {
+    gap: 6px;
+  }
+  .rematch-status {
+    font-size: 14px;
+    row-gap: 2px;
+  }
+  .rematch-status small {
+    font-size: 13px;
+  }
+}
+
+/* Short phones need the whole invitation within reach, even with two clocks. */
+@media (max-width: 609px) and (max-height: 675px) {
+  .app:not(.expanded) main:has(.rematch-actions) {
+    gap: 10px;
+    padding-top: 4px;
+  }
+  .match:has(.rematch-actions) {
+    padding: 11px 12px;
+    gap: 7px;
+  }
+  .match:has(.rematch-actions) .player {
+    padding: 5px 7px;
+    row-gap: 3px;
+  }
+  .match:has(.rematch-actions) .player-clock {
+    padding-top: 4px;
+    font-size: 17px;
+  }
+  .rematch-status {
+    font-size: 13px;
+  }
+  .match-actions.rematch-actions {
+    grid-template-columns: 1.4fr 1fr;
+    gap: 7px;
+  }
+  .match-actions.rematch-actions button {
+    min-height: 42px;
+    padding: 6px 5px;
+    font-size: 14px;
+    line-height: 1.15;
+    text-wrap: balance;
+  }
+  .rematch-actions .plain {
+    background: var(--pale);
+    color: var(--blue);
+  }
+  .rematch-actions svg {
+    display: none;
+  }
+}
+@media (max-width: 609px) and (min-height: 531px) and (max-height: 645px) {
+  .app:not(.expanded) main:has(.rematch-actions) .table {
+    flex-direction: row;
+    gap: 6px;
+  }
+  .app:not(.expanded) main:has(.rematch-actions) .stage {
+    width: calc(100% - 50px);
+    max-height: max(150px, calc(100dvh - 388px - var(--mini-top, 0px) - var(--mini-bottom, 0px)));
+  }
+  main:has(.rematch-actions) .tools,
+  main:has(.rematch-actions) .tools > div {
+    flex-direction: column;
+    height: auto;
+    padding: 0;
+  }
+  main:has(.rematch-actions) .tools {
+    gap: 6px;
+  }
+  main:has(.rematch-actions) .tools .drag,
+  main:has(.rematch-actions) .theme-toggle span {
+    display: none;
+  }
+  main:has(.rematch-actions) .tools button,
+  .app main:has(.rematch-actions) .tools .theme-toggle {
+    width: 40px;
+    height: 39px;
+    padding: 0;
+  }
+}

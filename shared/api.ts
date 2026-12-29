@@ -48,7 +48,12 @@ export interface LiveRoom extends LobbyRoom {
   moves: number
 }
 
+export type RematchAction = 'offer' | 'accept' | 'decline' | 'cancel'
+
 export interface Room extends LobbyRoom {
+  round: number // starts at 1, send back with every move, leave and rematch action
+  canRematch?: boolean // participants only
+  rematch?: { id: string; by: string; expiresAt: number } | null // user id, Unix ms
   clock: Clock
   serverNow: number
   guest: Player | null
@@ -69,7 +74,7 @@ export type ApiError = { error: string } // Russian, all non-2xx
 // Name 2–24 characters, password 8–128 characters. Email max 254 characters.
 export interface Api {
   'GET /api/health': { ok: true }
-  'GET /api/me': { user: User | null; room: Room | null } // active room or an unseen timeout result
+  'GET /api/me': { user: User | null; room: Room | null } // active room, unseen timeout or pending rematch
   'POST /api/register': { user: User } // { name, email, password }
   'POST /api/login': { user: User } // { email, password }
   'POST /api/auth/telegram': { user: User } // { initData: string }
@@ -96,8 +101,9 @@ export interface Api {
   'GET /api/rooms/:code/preview': { room: LobbyRoom }
   'POST /api/rooms/:code/join': { room: Room }
   'GET /api/rooms/:code': { room: Room } // participants only
-  'POST /api/rooms/:code/move': { room: Room } // { cell: number, moves: number }
-  'POST /api/rooms/:code/leave': { room: Room } // { status?: 'waiting' | 'playing' } cancel or resign
+  'POST /api/rooms/:code/move': { room: Room } // { cell: number, moves: number, round: number }
+  'POST /api/rooms/:code/leave': { room: Room } // { status?: 'waiting' | 'playing', round: number }
+  'POST /api/rooms/:code/rematch': { room: Room } // { action: RematchAction, round: number, offerId: string (except for 'offer') }
   'GET /api/admin/users': { users: ManagedUser[]; total: number } // ?q=&offset=0&limit=50 (max 100)
   'PATCH /api/admin/users/:id': { user: ManagedUser } // { status: Status }
   'DELETE /api/admin/users/:id': { ok: true }

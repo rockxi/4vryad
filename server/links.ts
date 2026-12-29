@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { LinkPreview, Player, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
+import { invalidateRematches } from './rooms.ts'
 
 type Account = Player & {
   email: string | null
@@ -208,6 +209,7 @@ export async function confirmLink(
   const selected = pair[keep]
   const removed = keep === 'email' ? telegram : email
   await db.query('DELETE FROM sessions WHERE user_id IN ($1,$2)', [email.id, telegram.id])
+  await invalidateRematches(db, [email.id, telegram.id])
   await moveHistory(db, removed.id, selected.id)
   await db.query('DELETE FROM users WHERE id=$1', [removed.id])
   await db.query(

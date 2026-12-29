@@ -1,4 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { createPortal } from 'react-dom'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   ArrowDownIcon,
@@ -6,6 +16,7 @@ import {
   ChatCircleDotsIcon,
   ChatsCircleIcon,
   LockKeyIcon,
+  MinusIcon,
   PaperPlaneTiltIcon,
   XIcon,
 } from '@phosphor-icons/react'
@@ -22,6 +33,9 @@ type Props = {
   open: boolean
   toggle: (isOpen: boolean) => void
   login: () => void
+  docked?: boolean
+  dockTarget?: HTMLElement | null
+  rematchNotice?: ReactNode
 }
 
 const clock = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' })
@@ -30,8 +44,14 @@ const failed = (err: unknown) => (err instanceof Error ? err.message : 'Не у�
 const denied = (err: unknown) => err instanceof ApiError && [401, 403, 404].includes(err.status)
 const tagged = (message: ChatMessage, id?: string) => message.mentions.some((m) => m.id === id)
 
-function useFeed(path: string, open: boolean, userId?: string) {
+// Each channel owns its history, composer and pending writes, even when the other one is visible.
+function useChannel(path: string | null, open: boolean, userId?: string) {
   const [messages, setMessages] = useState<ChatMessage[]>()
+  const [draft, setDraft] = useState('')
+  const [chosen, setChosen] = useState<Mention[]>([])
+  const [caret, setCaret] = useState(0)
+  const [sending, setSending] = useState(false)
+  const [warning, setWarning] = useState('')
   // Keep the lobby badge across a match and reloads. Never store message bodies.
   const marker = path === '/api/chat' && userId ? 'public-chat-read:' + userId : null
   const [lastRead, setLastRead] = useState<string | undefined>(() => {
@@ -44,9 +64,10 @@ function useFeed(path: string, open: boolean, userId?: string) {
   const writes = useRef(0)
 
   useEffect(() => {
+    if (!path) return
     let timer: ReturnType<typeof setTimeout>
     let active = true
-    async function poll() {
+    const poll = async () => {
       clearTimeout(timer)
       const current = ++revision.current
       const initialWrites = writes.current
@@ -89,7 +110,13 @@ function useFeed(path: string, open: boolean, userId?: string) {
       ? messages.filter((m) => m.author.id !== userId && m.createdAt + '/' + m.id > lastRead)
       : []
 
-  async function post(text: string, mentions: Mention[]) {
+  async function send() {
+    const text = draft.trim()
+    if (!path || !text || sending) return
+    const found = chosen.length ? findMentions(text, chosen) : []
+    const mentions = chosen.filter((m) => found.some((tag) => tag.mention.id === m.id))
+    setSending(true)
+    setWarning('')
     try {
       const result = await request<{ message: ChatMessage }>(
         path,
@@ -100,15 +127,43 @@ function useFeed(path: string, open: boolean, userId?: string) {
       setMessages((prev = []) =>
         prev.some((m) => m.id === result.message.id) ? prev : [...prev, result.message].slice(-60),
       )
+      setDraft('')
+      setChosen([])
+      setCaret(0)
     } catch (err) {
       if (denied(err)) {
         writes.current++
         setMessages(undefined)
       }
-      throw err
+      setWarning(failed(err))
+    } finally {
+      setSending(false)
     }
   }
-  return { messages, error, unread, post }
+  return {
+    messages,
+    error,
+    unread,
+    draft,
+    setDraft,
+    chosen,
+    setChosen,
+    caret,
+    setCaret,
+    warning,
+    setWarning,
+    sending,
+    send,
+  }
+}
+
+function Badge({ count, mentioned = false }: { count: number; mentioned?: boolean }) {
+  if (!count) return null
+  return (
+    <b className="chat-badge" data-mentioned={mentioned} aria-hidden="true">
+      {mentioned ? '@' : count > 9 ? '9+' : count}
+    </b>
+  )
 }
 
 function MessageText({ message }: { message: ChatMessage }) {
@@ -258,31 +313,45 @@ function usePlayers(query: string | null) {
   return query === result?.query ? result : undefined
 }
 
-function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
+function ChatPanel({
+  user,
+  room,
+  open,
+  toggle,
+  login,
+  serverOffsetMs,
+  docked,
+  dockTarget,
+  rematchNotice,
+}: Props) {
   const title = room ? 'Чат партии' : 'Общий чат'
   const myTurn = room && (room.turn === room.hostColor) === (room.host.id === user?.id)
-  const path = room ? '/api/rooms/' + room.code + '/chat' : '/api/chat'
-  const { messages, error, unread, post } = useFeed(path, open, user?.id)
-  const mentioned = unread.some((m) => tagged(m, user?.id))
+  const dock = docked && !room
+  const [isPrivate, setPrivate] = useState(!!room)
+  const lobby = useChannel('/api/chat', open && !isPrivate && (!dock || !!dockTarget), user?.id)
+  const party = useChannel(
+    room ? '/api/rooms/' + room.code + '/chat' : null,
+    open && isPrivate,
+    user?.id,
+  )
+  const channel = isPrivate ? party : lobby
+  const { draft, chosen, caret, sending, warning, error } = channel
+  const unread = lobby.unread.length + party.unread.length
+  const mentioned = lobby.unread.some((m) => tagged(m, user?.id))
   const [panel, setPanel] = useState<HTMLDivElement | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
-  const [draft, setDraft] = useState('')
-  const [chosen, setChosen] = useState<Mention[]>([])
-  const [cursor, setCursor] = useState(0)
   const [suggest, setSuggest] = useState(false)
   const [active, setActive] = useState(0)
-  const [sending, setSending] = useState(false)
-  const [warning, setWarning] = useState('')
   const list = useId()
-  const start = draft.lastIndexOf('@', cursor - 1)
-  const fragment = draft.slice(start + 1, cursor)
+  const start = draft.lastIndexOf('@', caret - 1)
+  const fragment = draft.slice(start + 1, caret)
   const query =
     open &&
     user &&
-    !room &&
+    !isPrivate &&
     suggest &&
     start >= 0 &&
-    start < cursor &&
+    start < caret &&
     (start === 0 || /[\s\p{P}]/u.test(draft[start - 1])) &&
     fragment.length <= 24 &&
     !/[\n@]/.test(fragment) &&
@@ -312,18 +381,21 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
     if (!open || !input) return
     input.style.height = 'auto'
     input.style.height = input.scrollHeight + 'px'
-  }, [draft, open, panel])
+  }, [draft, open, panel, isPrivate, dockTarget])
+  useLayoutEffect(() => {
+    if (open) field.current?.setSelectionRange(caret, caret)
+  }, [open, panel, isPrivate, dockTarget])
   useLayoutEffect(() => {
     if (players[active])
       document.getElementById(list + '-' + active)?.scrollIntoView({ block: 'nearest' })
   }, [list, active, result])
 
   function edit(value: string, position: number) {
-    setDraft(value)
-    setCursor(position)
+    channel.setDraft(value)
+    channel.setCaret(position)
     setSuggest(true)
     setActive(0)
-    setWarning('')
+    channel.setWarning('')
   }
 
   function insert(player?: ChatPlayer, replace = false) {
@@ -334,7 +406,7 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
     const prefix = before && !/\s$/.test(before) ? before + ' ' : before
     const next = prefix + '@' + (player ? player.name + ' ' : '')
     if ((next + after).length > 500) {
-      setWarning('В сообщении может быть до 500 символов.')
+      channel.setWarning('В сообщении может быть до 500 символов.')
       return
     }
     // Equal display names can belong to different players. Preserve their order in the text.
@@ -345,10 +417,10 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
     for (const { start, mention } of spans)
       if (start >= input.selectionEnd) selected.set(mention.id, mention)
     if (selected.size > 5) {
-      setWarning('Можно упомянуть до пяти игроков.')
+      channel.setWarning('Можно упомянуть до пяти игроков.')
       return
     }
-    setChosen([...selected.values()])
+    channel.setChosen([...selected.values()])
     edit(next + after, next.length)
     setSuggest(!player)
     input.focus({ preventScroll: true })
@@ -358,29 +430,22 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
     })
   }
 
-  async function send() {
-    const text = draft.trim()
-    if (!text || sending) return
-    const found = findMentions(text, chosen)
-    const mentions = chosen.filter((m) => found.some((tag) => tag.mention.id === m.id))
-    setSending(true)
-    setWarning('')
+  function switchChannel(privateChat: boolean) {
     setSuggest(false)
-    try {
-      await post(text, mentions)
-      setDraft('')
-      setChosen([])
-      setCursor(0)
-    } catch (err) {
-      setWarning(failed(err))
-    } finally {
-      setSending(false)
-    }
+    setPrivate(privateChat)
+  }
+
+  function submit() {
+    setSuggest(false)
+    void channel.send()
   }
 
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing) return
-    if (players.length && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+    if (dock && e.key === 'Escape' && query !== null) {
+      e.preventDefault()
+      setSuggest(false)
+    } else if (players.length && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
       e.preventDefault()
       setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : -1) + players.length) % players.length)
     } else if (!e.shiftKey && players[active] && (e.key === 'Tab' || e.key === 'Enter')) {
@@ -388,23 +453,226 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
       insert(players[active], true)
     } else if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      void send()
+      submit()
     }
   }
 
-  return (
-    <Dialog.Root open={open} onOpenChange={toggle}>
-      <Dialog.Trigger asChild>
-        <button type="button" className="float chat-trigger" aria-label={title} title={title}>
+  const trigger = (
+    <button
+      type="button"
+      className="float chat-trigger"
+      aria-label={title}
+      title={title}
+      aria-description={mentioned ? 'Вас упомянули' : unread ? 'Есть новые сообщения' : undefined}
+      onClick={dock ? () => toggle(true) : undefined}
+    >
+      <ChatCircleDotsIcon weight="fill" />
+      <span>Чат</span>
+      <Badge count={unread} mentioned={mentioned} />
+    </button>
+  )
+
+  const Title = dock ? 'h2' : Dialog.Title
+  const Description = dock ? 'p' : Dialog.Description
+  const content = (
+    <>
+      <div className="chat-heading">
+        <Title>
           <ChatCircleDotsIcon weight="fill" />
-          <span>Чат</span>
-          {!!unread.length && (
-            <b className="chat-badge" data-mentioned={mentioned}>
-              {mentioned ? '@' : unread.length > 9 ? '9+' : unread.length}
-            </b>
+          {title}
+        </Title>
+        {dock ? (
+          <button
+            type="button"
+            className="close"
+            aria-label="Свернуть чат"
+            title="Свернуть чат"
+            onClick={() => toggle(false)}
+          >
+            <MinusIcon weight="bold" />
+          </button>
+        ) : (
+          <Dialog.Close className="close" aria-label="Закрыть">
+            <XIcon weight="bold" />
+          </Dialog.Close>
+        )}
+        {room && (
+          <div className="segments chat-channels" role="group" aria-label="Канал чата">
+            <button
+              type="button"
+              aria-pressed={!isPrivate}
+              aria-label="Общий"
+              aria-description={
+                mentioned ? 'Вас упомянули' : lobby.unread.length ? 'Есть новые сообщения' : undefined
+              }
+              onClick={() => switchChannel(false)}
+            >
+              <ChatsCircleIcon weight="fill" />
+              Общий
+              <Badge count={lobby.unread.length} mentioned={mentioned} />
+            </button>
+            <button
+              type="button"
+              aria-pressed={isPrivate}
+              aria-label="Приватный"
+              aria-description={party.unread.length ? 'Есть новые сообщения' : undefined}
+              onClick={() => switchChannel(true)}
+            >
+              <LockKeyIcon weight="fill" />
+              Приватный
+              <Badge count={party.unread.length} />
+            </button>
+          </div>
+        )}
+        <Description aria-live="polite">
+          {isPrivate
+            ? 'Этот чат виден только вам и сопернику.'
+            : room
+              ? 'Сообщения видны всем игрокам.'
+              : 'Здесь общаются все игроки.'}
+        </Description>
+        {room?.status === 'playing' && (
+          <div className="chat-turn">
+            {myTurn ? 'Ваш ход' : 'Ход соперника'}
+            {room.mode !== 'classic' && (
+              <PlayerClock
+                match={room}
+                next={room.turn}
+                color={room.turn}
+                serverOffsetMs={serverOffsetMs}
+              />
+            )}
+          </div>
+        )}
+        {room?.status === 'finished' && rematchNotice}
+      </div>
+      <Fragment key={isPrivate ? 'private' : 'public'}>
+        <Transcript
+          messages={channel.messages}
+          error={error}
+          user={user}
+          mention={user && !isPrivate ? (player) => insert(player) : undefined}
+        />
+        <div className="chat-footer">
+          {(warning || error) && (
+            <div className="error" role="alert">
+              {warning || error}
+            </div>
           )}
-        </button>
-      </Dialog.Trigger>
+          {user ? (
+            <form
+              className="chat-form"
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) setSuggest(false)
+              }}
+              onSubmit={(e) => {
+                e.preventDefault()
+                submit()
+              }}
+            >
+              {query !== null && (
+                <div className="chat-players" id={list} role="listbox" aria-label="Игроки">
+                  {players.length === 0 && (
+                    <div className="muted">
+                      {!result ? 'Ищем игроков…' : result.message || 'Игроки не найдены'}
+                    </div>
+                  )}
+                  {players.map((player, i) => (
+                    <button
+                      key={player.id}
+                      id={list + '-' + i}
+                      type="button"
+                      role="option"
+                      aria-selected={active === i}
+                      aria-label={player.name}
+                      tabIndex={-1}
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={() => insert(player, true)}
+                    >
+                      <Avatar name={player.name} />
+                      <bdi>{player.name}</bdi>
+                      <small>{player.rating} Эло</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!isPrivate && (
+                <button
+                  type="button"
+                  className="chat-at"
+                  aria-label="Упомянуть игрока"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insert()}
+                >
+                  <AtIcon weight="bold" size={22} />
+                </button>
+              )}
+              <textarea
+                ref={field}
+                rows={1}
+                aria-label="Сообщение"
+                placeholder="Сообщение…"
+                maxLength={500}
+                enterKeyHint="send"
+                autoComplete="off"
+                readOnly={sending}
+                aria-autocomplete={!isPrivate ? 'list' : undefined}
+                aria-controls={query !== null ? list : undefined}
+                aria-activedescendant={players[active] ? list + '-' + active : undefined}
+                value={draft}
+                onChange={(e) => edit(e.currentTarget.value, e.currentTarget.selectionStart)}
+                onSelect={(e) => channel.setCaret(e.currentTarget.selectionStart)}
+                onKeyDown={keyDown}
+              />
+              <button
+                className="chat-send"
+                disabled={!draft.trim() || sending}
+                type="submit"
+                aria-label="Отправить"
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                <PaperPlaneTiltIcon weight="fill" size={22} />
+              </button>
+            </form>
+          ) : (
+            <div className="chat-guest">
+              <span>Войдите, чтобы писать в чат</span>
+              <button
+                className="primary"
+                aria-label={dock ? 'Войти для отправки сообщений' : undefined}
+                onClick={() => {
+                  if (!dock) toggle(false)
+                  login()
+                }}
+              >
+                Войти
+              </button>
+            </div>
+          )}
+          {draft.length >= 440 && <div className="chat-count">{draft.length} / 500</div>}
+        </div>
+      </Fragment>
+    </>
+  )
+  if (dock) {
+    if (!open) return trigger
+    if (!dockTarget) return null
+    return createPortal(
+      <aside className="chat-panel chat-docked panel" aria-label={title}>
+        {content}
+      </aside>,
+      dockTarget,
+    )
+  }
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next && room) switchChannel(true)
+        toggle(next)
+      }}
+    >
+      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="chat-shade" />
         <Dialog.Content
@@ -423,134 +691,7 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
             }
           }}
         >
-          <div className="chat-heading">
-            <Dialog.Title>
-              {room ? <LockKeyIcon weight="fill" /> : <ChatCircleDotsIcon weight="fill" />}
-              {title}
-            </Dialog.Title>
-            <Dialog.Close className="close" aria-label="Закрыть">
-              <XIcon weight="bold" />
-            </Dialog.Close>
-            <Dialog.Description>
-              {room ? 'Этот чат виден только вам и сопернику.' : 'Здесь общаются все игроки.'}
-            </Dialog.Description>
-            {room?.status === 'playing' && (
-              <div className="chat-turn">
-                {myTurn ? 'Ваш ход' : 'Ход соперника'}
-                {room.mode !== 'classic' && (
-                  <PlayerClock
-                    match={room}
-                    next={room.turn}
-                    color={room.turn}
-                    serverOffsetMs={serverOffsetMs}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-          <Transcript
-            messages={messages}
-            error={error}
-            user={user}
-            mention={user && !room ? (player) => insert(player) : undefined}
-          />
-          <div className="chat-footer">
-            {(warning || error) && (
-              <div className="error" role="alert">
-                {warning || error}
-              </div>
-            )}
-            {user ? (
-              <form
-                className="chat-form"
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget)) setSuggest(false)
-                }}
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void send()
-                }}
-              >
-                {query !== null && (
-                  <div className="chat-players" id={list} role="listbox" aria-label="Игроки">
-                    {players.length === 0 && (
-                      <div className="muted">
-                        {!result ? 'Ищем игроков…' : result.message || 'Игроки не найдены'}
-                      </div>
-                    )}
-                    {players.map((player, i) => (
-                      <button
-                        key={player.id}
-                        id={list + '-' + i}
-                        type="button"
-                        role="option"
-                        aria-selected={active === i}
-                        aria-label={player.name}
-                        tabIndex={-1}
-                        onPointerDown={(e) => e.preventDefault()}
-                        onClick={() => insert(player, true)}
-                      >
-                        <Avatar name={player.name} />
-                        <bdi>{player.name}</bdi>
-                        <small>{player.rating} Эло</small>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!room && (
-                  <button
-                    type="button"
-                    className="chat-at"
-                    aria-label="Упомянуть игрока"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insert()}
-                  >
-                    <AtIcon weight="bold" size={22} />
-                  </button>
-                )}
-                <textarea
-                  ref={field}
-                  rows={1}
-                  aria-label="Сообщение"
-                  placeholder="Сообщение…"
-                  maxLength={500}
-                  enterKeyHint="send"
-                  autoComplete="off"
-                  readOnly={sending}
-                  aria-autocomplete={!room ? 'list' : undefined}
-                  aria-controls={query !== null ? list : undefined}
-                  aria-activedescendant={players[active] ? list + '-' + active : undefined}
-                  value={draft}
-                  onChange={(e) => edit(e.currentTarget.value, e.currentTarget.selectionStart)}
-                  onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
-                  onKeyDown={keyDown}
-                />
-                <button
-                  className="chat-send"
-                  disabled={!draft.trim() || sending}
-                  type="submit"
-                  aria-label="Отправить"
-                  onMouseDown={(e) => e.preventDefault()}
-                >
-                  <PaperPlaneTiltIcon weight="fill" size={22} />
-                </button>
-              </form>
-            ) : (
-              <div className="chat-guest">
-                <span>Войдите, чтобы писать в чат</span>
-                <button
-                  className="primary"
-                  onClick={() => {
-                    toggle(false)
-                    login()
-                  }}
-                >
-                  Войти
-                </button>
-              </div>
-            )}
-            {draft.length >= 440 && <div className="chat-count">{draft.length} / 500</div>}
-          </div>
+          {content}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -559,5 +700,5 @@ function Channel({ user, room, open, toggle, login, serverOffsetMs }: Props) {
 
 export function Chat(props: Props) {
   // A room and its drafts, suggestions and in-flight writes belong to a single participant.
-  return <Channel key={JSON.stringify([props.user?.id, props.room?.code])} {...props} />
+  return <ChatPanel key={JSON.stringify([props.user?.id, props.room?.code])} {...props} />
 }

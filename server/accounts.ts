@@ -7,6 +7,7 @@ import { HttpError, transaction } from './db.ts'
 import { telegramIdentity } from './telegram.ts'
 import { cancelLogin, redeemLogin, reviewLogin, startLogin } from './telegram-login.ts'
 import { confirmLink, createLinkCode, previewLink, type LinkSession } from './links.ts'
+import { invalidateRematches } from './rooms.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses'
 const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram`
@@ -205,6 +206,7 @@ async function moderate(db: PoolClient, id: string, action: unknown) {
   if (target.admin) throw new HttpError(403, 'Нельзя изменить аккаунт администратора')
   if (action !== 'active') {
     await db.query('DELETE FROM sessions WHERE user_id = $1', [id])
+    await invalidateRematches(db, [id])
     await db.query(
       `UPDATE rooms SET status='cancelled', reason='moderation',
                          clock=jsonb_set(clock,'{startedAt}','null')

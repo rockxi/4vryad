@@ -139,10 +139,39 @@ CREATE INDEX IF NOT EXISTS rooms_deadline ON rooms
   (((clock->>'startedAt')::bigint + (clock->>(CASE WHEN moves%2=0 THEN 'white' ELSE 'black' END))::bigint))
   WHERE status='playing' AND mode <> 'classic';
 
+ALTER TABLE rooms
+  ADD COLUMN IF NOT EXISTS round integer NOT NULL DEFAULT 1 CHECK (round > 0),
+  ADD COLUMN IF NOT EXISTS rematch_open boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS rematch_id uuid,
+  ADD COLUMN IF NOT EXISTS rematch_by uuid REFERENCES users ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS rematch_expires_at timestamptz;
+CREATE INDEX IF NOT EXISTS rooms_rematch_by ON rooms(rematch_by) WHERE rematch_by IS NOT NULL;
+
+-- Keep the latest round in rooms. Archive its position and result only when
+-- both players agree to start again. Room settings and player identities stay
+-- on the parent row so deletion and profile transfers apply to all rounds.
+CREATE TABLE IF NOT EXISTS room_rounds (
+  code text NOT NULL REFERENCES rooms ON DELETE CASCADE,
+  round integer NOT NULL,
+  host_color text NOT NULL,
+  board jsonb NOT NULL,
+  moves integer NOT NULL,
+  last_cell integer,
+  clock jsonb NOT NULL,
+  winner text NOT NULL,
+  line jsonb NOT NULL,
+  reason text NOT NULL,
+  host_delta integer NOT NULL,
+  created_at timestamptz NOT NULL,
+  finished_at timestamptz NOT NULL,
+  PRIMARY KEY (code, round)
+);
+
 CREATE TABLE IF NOT EXISTS unseen_timeout (
   user_id uuid PRIMARY KEY REFERENCES users ON DELETE CASCADE,
   code text NOT NULL REFERENCES rooms ON DELETE CASCADE
 );
+ALTER TABLE unseen_timeout ADD COLUMN IF NOT EXISTS round integer NOT NULL DEFAULT 1;
 
 -- A NULL room belongs only to the public feed. User deletion must never
 -- move room messages to that feed, so both foreign keys cascade.

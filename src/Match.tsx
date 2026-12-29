@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import {
   FlagIcon,
   EyeIcon,
@@ -8,7 +9,7 @@ import {
   CheckCircleIcon,
 } from '@phosphor-icons/react'
 import type { Color } from '../shared/game'
-import type { Room } from '../shared/api'
+import type { RematchAction, Room } from '../shared/api'
 import { flip, levels, type LocalGame } from './game'
 import { Chip } from './Setup'
 import { ShareWatch } from './Watch'
@@ -27,7 +28,23 @@ type Props = {
   quit: () => void
   reset: () => void
   replay: () => void
+  rematch: (action: RematchAction) => void
 }
+
+function OfferClock({ expiresAt, offset = 0 }: { expiresAt: number; offset?: number }) {
+  const [, update] = useState(0)
+  useEffect(() => {
+    const tick = window.setInterval(() => update((v) => v + 1), 1000)
+    return () => clearInterval(tick)
+  }, [])
+  const left = Math.max(0, Math.ceil((expiresAt - Date.now() - offset) / 1000))
+  return (
+    <span role="timer" aria-label="Время на ответ">
+      {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+    </span>
+  )
+}
+
 function matchTip(match: Room | LocalGame, myColor: Color, myTurn: boolean) {
   switch (match.reason) {
     case 'moderation':
@@ -76,6 +93,7 @@ export function Match({
   quit,
   reset,
   replay,
+  rematch,
 }: Props) {
   const match = room ?? local
   if (!match) return null
@@ -85,6 +103,9 @@ export function Match({
   const done = !!winner || cancelled
   const score = room ? (myColor === room.hostColor ? 1 : -1) * room.hostDelta : 0
   const mine = next === myColor
+  const canRematch = !watching && room?.status === 'finished' && room.canRematch !== false
+  const offer = canRematch ? room.rematch : null
+  const outgoing = offer && offer.by === (room?.hostColor === myColor ? room.host.id : room?.guest?.id)
   const status = cancelled
     ? 'Игра отменена'
     : watching
@@ -164,14 +185,48 @@ export function Match({
           )
         })}
       </div>
-      <p className="muted tip">
-        {watching && room ? spectatorTip(room) : matchTip(match, myColor, mine)}
-      </p>
-      <div className="match-actions">
+      {offer ? (
+        <div className="rematch-status">
+          <span role="status">{outgoing ? 'Ждём ответа соперника' : 'Соперник предлагает реванш'}</span>
+          <OfferClock expiresAt={offer.expiresAt} offset={serverOffsetMs} />
+          <small>В новой партии вы играете {myColor === 'white' ? 'чёрными' : 'белыми'}.</small>
+        </div>
+      ) : (
+        <p className="muted tip">
+          {watching && room ? spectatorTip(room) : matchTip(match, myColor, mine)}
+        </p>
+      )}
+      <div className={'match-actions' + (canRematch ? ' rematch-actions' : '')}>
         {watching ? (
           <button className="secondary stop-watch" onClick={reset}>
             <SignOutIcon weight="bold" /> Выйти из просмотра
           </button>
+        ) : canRematch ? (
+          offer && !outgoing ? (
+            <>
+              <button className="primary" disabled={busy} onClick={() => rematch('accept')}>
+                Принять реванш
+              </button>
+              <button className="secondary" disabled={busy} onClick={() => rematch('decline')}>
+                Отклонить
+              </button>
+            </>
+          ) : (
+            <>
+              {outgoing ? (
+                <button className="secondary" disabled={busy} onClick={() => rematch('cancel')}>
+                  Отозвать предложение
+                </button>
+              ) : (
+                <button className="primary" disabled={busy} onClick={() => rematch('offer')}>
+                  <ArrowClockwiseIcon weight="bold" /> Предложить реванш
+                </button>
+              )}
+              <button className="plain" disabled={busy} onClick={reset}>
+                Новая игра
+              </button>
+            </>
+          )
         ) : done ? (
           <>
             <button className="primary" onClick={reset}>
