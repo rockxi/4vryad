@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRightIcon,
   CaretRightIcon,
@@ -44,6 +44,9 @@ export function useFriends(id: string | undefined, focused: boolean, notify: (te
   const [tab, setTab] = useState<Tab>('list')
   const [query, setQuery] = useState('')
   const data = state?.id === id ? state?.data : undefined
+  const error = state?.id === id ? state?.error : undefined
+  // Only accepted friends have a presence. Never infer it from public search results.
+  const presence = useMemo(() => new Map(data?.friends.map((p) => [p.id, p.online])), [data])
   useEffect(() => {
     setTab('list')
     setQuery('')
@@ -76,11 +79,17 @@ export function useFriends(id: string | undefined, focused: boolean, notify: (te
     const resume = () => {
       if (!document.hidden) void poll()
     }
+    const disconnected = () =>
+      save((old) => (old?.id === id ? { ...old, error: 'Нет связи с сервером.' } : old))
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('online', resume)
     document.addEventListener('visibilitychange', resume)
     void poll()
     return () => {
       controller.abort()
       clearTimeout(timer)
+      window.removeEventListener('offline', disconnected)
+      window.removeEventListener('online', resume)
       document.removeEventListener('visibilitychange', resume)
     }
   }, [id, focused, revision])
@@ -109,7 +118,8 @@ export function useFriends(id: string | undefined, focused: boolean, notify: (te
     change,
     pending,
     count: data ? data.incoming.length + data.challenges.length : 0,
-    error: state?.id === id ? state?.error : undefined,
+    error,
+    online: (playerId: string) => (error ? undefined : presence.get(playerId)),
     refresh: () => refresh((v) => v + 1),
     decline: (code: string) => mutate('/api/challenges/' + code + '/decline', {}, 'Вызов отклонён'),
   }
@@ -122,13 +132,25 @@ type Interactions = {
   unavailable: string
   requests: () => void
 }
-function summary(person: Person) {
+export function FriendPresence({ online }: { online?: boolean }) {
+  if (typeof online !== 'boolean') return null
+  return (
+    <span className="friend-presence" data-online={online}>
+      {online ? 'В сети' : 'Не в сети'}
+    </span>
+  )
+}
+
+function summary(person: Person, online?: boolean) {
   return (
     <>
       <Avatar player={person} className="friend-avatar" />
       <span>
         <bdi>{person.name}</bdi>
-        <small>{person.rating} Эло</small>
+        <small>
+          {person.rating} Эло
+          <FriendPresence online={online} />
+        </small>
       </span>
     </>
   )
@@ -261,11 +283,13 @@ function useSearch(q: string | null, self: string) {
 
 function ChallengeCard({
   invite,
+  online,
   accept,
   decline,
   disabled,
 }: {
   invite: LobbyRoom
+  online?: boolean
   accept: () => void
   decline: () => void
   disabled: boolean
@@ -274,7 +298,7 @@ function ChallengeCard({
     <article className="duel-invite">
       <div className="friend-row">
         <PlayerLink id={invite.host.id} name={invite.host.name} className="friend-person">
-          {summary(invite.host)}
+          {summary(invite.host, online)}
         </PlayerLink>
         <b className="duel-tag">{ratingText(invite.rated)}</b>
       </div>
@@ -315,7 +339,7 @@ export function FriendsPanel(props: Interactions & { self: string; accept: (code
     players.map((person) => (
       <div className="friend-row contact" key={person.id}>
         <PlayerLink id={person.id} name={person.name} className="friend-person">
-          {summary(person)}
+          {summary(person, c.online(person.id))}
         </PlayerLink>
         <FriendActions {...props} person={person} compact />
       </div>
@@ -370,6 +394,7 @@ export function FriendsPanel(props: Interactions & { self: string; accept: (code
                 <ChallengeCard
                   key={r.code}
                   invite={r}
+                  online={c.online(r.host.id)}
                   disabled={!!unavailable || c.pending}
                   accept={() => props.accept(r.code)}
                   decline={() => void c.decline(r.code)}

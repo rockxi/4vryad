@@ -127,6 +127,7 @@ export type ApiError = { error: string } // Russian, all non-2xx
 // Name 2–24 characters, password 8–128 characters. Email max 254 characters.
 export interface Api {
   'GET /api/health': { ok: true }
+  'POST /api/presence': { count: number } // { tab, active }
   'GET /api/me': { user: User | null; room: Room | null; tournament?: string | null }
   'GET /api/tournaments': { tournaments: TournamentSummary[] }
   'GET /api/tournaments/:code': { tournament: Tournament }

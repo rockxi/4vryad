@@ -9,9 +9,28 @@ import { Pool } from 'pg'
 import { createApp } from '../server/app.ts'
 import { migrate } from '../server/db.ts'
 import { expireRooms } from '../server/rooms.ts'
+import { Presence } from '../server/presence.ts'
 import type { Api, Player, Room, Tournament } from '../shared/api.ts'
 import type { Friends } from '../shared/friends.ts'
 import type { PlayerHistory } from '../shared/history.ts'
+
+test('a missed heartbeat expires only that tab, including after a renewal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const presence = new Presence()
+  assert.equal(presence.update('phone', 'one'), 1)
+  assert.equal(presence.update('laptop', 'one'), 1)
+  assert.equal(presence.update('other', 'two'), 2)
+  t.mock.timers.tick(7000)
+  assert.equal(presence.update('phone', 'one'), 2)
+  t.mock.timers.tick(17999)
+  assert.equal(presence.online('two'), true)
+  t.mock.timers.tick(1)
+  assert.equal(presence.online('two'), false)
+  assert.equal(presence.online('one'), true)
+  t.mock.timers.tick(7000)
+  assert.equal(presence.online('one'), false)
+  assert.equal(presence.update('unknown', null), 0)
+})
 
 const enabled =
   process.getuid?.() !== 0 &&
@@ -52,13 +71,14 @@ test(
     })
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
     function browser() {
-      let cookie = ''
+      const cookies = new Map<string, string>()
       return async (
         path: string,
         body?: object,
         expected: number | number[] = 200,
         method = body ? 'POST' : 'GET',
       ) => {
+        const cookie = [...cookies.values()].join('; ')
         const response = await fetch(base + path, {
           headers: { cookie, origin, 'Content-Type': 'application/json' },
           method,
@@ -70,9 +90,13 @@ test(
           [method, path, response.status, data.error].join(' '),
         )
         if (!response.ok) assert.equal(typeof data.error, 'string')
-        const session = response.headers.getSetCookie()[0]
-        if (session) cookie = session.split(';')[0]
-        if (path === '/friends' || path.startsWith('/challenges/')) {
+        for (const header of response.headers.getSetCookie()) {
+          const pair = header.split(';')[0]
+          const key = pair.split('=')[0]
+          if (pair === key + '=') cookies.delete(key)
+          else cookies.set(key, pair)
+        }
+        if (path === '/presence' || path === '/friends' || path.startsWith('/challenges/')) {
           assert.equal(response.headers.get('cache-control'), 'no-store')
           assert.doesNotMatch(
             JSON.stringify(data),
@@ -82,13 +106,12 @@ test(
         return data
       }
     }
-    async function player(name: string) {
+    async function player(
+      name: string,
+      credentials = { email: randomUUID() + '@example.org', password: randomUUID() },
+    ) {
       const call = browser()
-      const { user }: Api['POST /api/register'] = await call('/register', {
-        name,
-        email: randomUUID() + '@example.org',
-        password: randomUUID(),
-      })
+      const { user }: Api['POST /api/register'] = await call('/register', { name, ...credentials })
       return {
         id: user.id,
         call,
@@ -107,6 +130,70 @@ test(
     const cup = { name: 'Тихий турнир', size: 3, format: 'places', mode: 'blitz', seconds: 60 }
     const roomPath = (r: Room) => '/rooms/' + r.code
     const decline = (r: Room) => '/challenges/' + r.code + '/decline'
+
+    async function presence(
+      call: ReturnType<typeof browser>,
+      tab: string,
+      active: boolean,
+      count: number,
+    ) {
+      assert.deepEqual(await call('/presence', { tab, active }), { count })
+    }
+
+    await t.test(
+      'presence counts guest browsers once and never accepts a claimed identity',
+      async () => {
+        const first = browser()
+        const second = browser()
+        const tab = randomUUID()
+        const another = randomUUID()
+        const other = randomUUID()
+        for (const invalid of [
+          {},
+          { tab: 'invalid', active: true },
+          { tab, active: 'false' },
+          { tab, active: true, userId: randomUUID() },
+        ])
+          await first('/presence', invalid, 400)
+        await presence(first, tab, false, 0)
+        await presence(first, tab, true, 1)
+        await presence(first, tab, true, 1)
+        await presence(first, another, true, 1)
+        await presence(second, other, true, 2)
+        await presence(first, tab, false, 2)
+        await presence(second, other, false, 1)
+        await presence(first, another, false, 0)
+        await presence(first, another, false, 0)
+      },
+    )
+
+    await t.test('presence follows sign-in across devices and is visible only to friends', async () => {
+      const credentials = { email: randomUUID() + '@example.org', password: randomUUID() }
+      const a = await player('Маша', credentials)
+      const b = await player('Гриша')
+      const tablet = browser()
+      const tab = randomUUID()
+      const secondTab = randomUUID()
+      await presence(a.call, tab, true, 1)
+      await presence(tablet, secondTab, true, 2)
+      await tablet('/login', credentials)
+      await presence(tablet, secondTab, true, 1)
+
+      await b.call(a.social, { action: 'request' })
+      assert.ok(!('online' in (await b.list()).outgoing[0]))
+      assert.ok(!('online' in (await a.list()).incoming[0]))
+      await a.call(b.social, { action: 'accept' })
+      assert.equal((await b.list()).friends[0].online, true)
+      assert.equal((await a.list()).friends[0].online, false)
+      assert.ok(!('online' in (await guest(a.profile)).player))
+
+      await presence(a.call, tab, false, 1)
+      assert.equal((await b.list()).friends[0].online, true)
+      await tablet('/logout', {})
+      await presence(tablet, secondTab, true, 1)
+      assert.equal((await b.list()).friends[0].online, false)
+      await presence(tablet, secondTab, false, 0)
+    })
 
     await t.test(
       'only the intended recipient can approve a request, and both friends can end it',

@@ -31,6 +31,7 @@ import { emptyBoard } from '../shared/game'
 import { request } from './api'
 import { PlayerLink, type PlayerPage } from './PlayerLink'
 import { Avatar } from './Avatar'
+import { FriendPresence } from './Friends'
 import { Chip } from './Setup'
 import { modeText } from './Modes'
 import Board3D, { type Skin, type ChipModel } from './board/Board3D'
@@ -39,6 +40,7 @@ import './player-panel.css'
 
 type Props = {
   actions?: (player: Player) => ReactNode
+  friendOnline?: boolean
   profile: PlayerPage
   update: (next: Partial<PlayerPage>) => void
   viewerId?: string
@@ -163,10 +165,12 @@ function Card({
   player: p,
   notify,
   actions,
+  friendOnline,
 }: {
   player: PlayerHistory['player']
   notify: Props['notify']
   actions: Props['actions']
+  friendOnline?: boolean
 }) {
   const total = p.wins + p.losses + p.draws
   const parts = [
@@ -180,6 +184,7 @@ function Card({
         <Avatar player={p} className="portrait" />
         <div>
           <h3>{p.name}</h3>
+          <FriendPresence online={friendOnline} />
           <small className="muted">В игре с {date.format(new Date(p.createdAt))}</small>
         </div>
       </div>
@@ -304,7 +309,7 @@ function CupRow({ t, browse }: { t: TournamentHistory; browse: Props['browse'] }
   )
 }
 
-function Archive({ profile, viewerId, update, browse, notify, actions }: Props) {
+function Archive({ profile, viewerId, update, browse, notify, actions, friendOnline }: Props) {
   const { id, tab, page } = profile
   const path = '/api/players/' + id + '?' + tab + '=' + page
   const { data, pending } = useArchive<PlayerHistory>(path)
@@ -321,7 +326,7 @@ function Archive({ profile, viewerId, update, browse, notify, actions }: Props) 
   const pages = Math.ceil(total / historyPageSize)
   return (
     <div className="archive-layout">
-      <Card player={data.player} notify={notify} actions={actions} />
+      <Card player={data.player} notify={notify} actions={actions} friendOnline={friendOnline} />
       <section className="archive">
         <div className="segments archive-tabs" role="group" aria-label="История игрока">
           <button

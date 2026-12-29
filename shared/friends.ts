@@ -3,7 +3,7 @@ import type { Color } from './game.ts'
 import type { TimeControl } from './clock.ts'
 
 export interface Friends {
-  friends: Player[]
+  friends: (Player & { online: boolean })[]
   incoming: Player[]
   outgoing: Player[]
   challenges: LobbyRoom[] // incoming, unexpired only

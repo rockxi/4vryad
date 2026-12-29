@@ -47,6 +47,7 @@ import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
 import { WatchList } from './Watch'
 import { Chat } from './Chat'
+import { OnlineCount } from './OnlineCount'
 import {
   useFriends,
   FriendsPanel,
@@ -76,6 +77,7 @@ import './themes.css'
 import './social.css'
 import './friends.css'
 import './industrial.css'
+import './presence.css'
 const Tournaments = lazy(() => import('./Tournaments').then((m) => ({ default: m.Tournaments })))
 const PlayerPanel = lazy(() => import('./PlayerPanel'))
 const initialPlayer = profileLink()
@@ -717,22 +719,25 @@ function App() {
           style={theme === 'custom' && photo ? { backgroundImage: 'url(' + photo + ')' } : undefined}
         />
         <header>
-          <button
-            type="button"
-            className="logo"
-            aria-label="4 в ряд 3D · На главную"
-            title={
-              playing
-                ? '4 в ряд 3D'
-                : room?.status === 'waiting'
-                  ? 'Закрыть комнату и вернуться на главную'
-                  : 'На главную'
-            }
-            onClick={home}
-            disabled={playing || busy}
-          >
-            <Wordmark skin={skin} />
-          </button>
+          <div className="header-brand">
+            <button
+              type="button"
+              className="logo"
+              aria-label="4 в ряд 3D · На главную"
+              title={
+                playing
+                  ? '4 в ряд 3D'
+                  : room?.status === 'waiting'
+                    ? 'Закрыть комнату и вернуться на главную'
+                    : 'На главную'
+              }
+              onClick={home}
+              disabled={playing || busy}
+            >
+              <Wordmark skin={skin} />
+            </button>
+            {ready && <OnlineCount userId={user?.id} />}
+          </div>
           <nav>
             <button className="float" onClick={() => open('rating')} aria-label="Рейтинг">
               <TrophyIcon weight="fill" />
@@ -1110,6 +1115,7 @@ function App() {
                         }
                         update={updateProfile}
                         viewerId={user?.id}
+                        friendOnline={contacts.online(profile.id)}
                         model={model}
                         skin={skin}
                         browse={!match && !busy ? tournaments : undefined}

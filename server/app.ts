@@ -10,6 +10,7 @@ import { registerFriends } from './friends.ts'
 import { HttpError } from './db.ts'
 import { registerHistory } from './history.ts'
 import { registerPractice } from './practice.ts'
+import { registerPresence } from './presence.ts'
 import { registerRooms } from './rooms.ts'
 import { registerTournaments } from './tournaments.ts'
 
@@ -101,7 +102,8 @@ export function createApp(
   registerHistory(app, pool)
   registerPractice(app, pool)
   registerChat(app, pool)
-  registerFriends(app, pool)
+  const presence = registerPresence(app, production)
+  registerFriends(app, pool, presence)
   registerRooms(app, pool)
   registerTournaments(app, pool)
   app.use('/api', (_, res) => {

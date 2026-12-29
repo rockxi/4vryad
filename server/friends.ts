@@ -7,6 +7,7 @@ import { HttpError, transaction } from './db.ts'
 import { checkSession, lockPlayers, userId } from './lobby.ts'
 import { createRoom, lobbyColumns, roomCode } from './rooms.ts'
 import { enqueue, notifyChallenge } from './notifications.ts'
+import type { Presence } from './presence.ts'
 
 function otherPlayer(value: unknown, id: string) {
   const other = typeof value === 'string' ? value.toLowerCase() : ''
@@ -15,7 +16,7 @@ function otherPlayer(value: unknown, id: string) {
   return other
 }
 
-async function getFriends(pool: Pool, id: string): Promise<Friends> {
+async function getFriends(pool: Pool, id: string, presence: Presence): Promise<Friends> {
   type Contact = Player & { group: 'incoming' | 'outgoing' | 'friends' }
   const { rows: contacts } = await pool.query<Contact>(
     `SELECT p.id,p.name,p.avatar,p.rating,p.wins,p.draws,p.losses,
@@ -32,7 +33,10 @@ async function getFriends(pool: Pool, id: string): Promise<Friends> {
     [id],
   )
   const result: Friends = { friends: [], incoming: [], outgoing: [], challenges }
-  for (const { group, ...player } of contacts) result[group].push(player)
+  for (const { group, ...player } of contacts) {
+    if (group === 'friends') result.friends.push({ ...player, online: presence.online(player.id) })
+    else result[group].push(player)
+  }
   return result
 }
 
@@ -98,7 +102,7 @@ async function decline(db: PoolClient, code: string, id: string, session: string
   if (!cancelled.rowCount) throw unavailable()
 }
 
-export function registerFriends(app: Express, pool: Pool) {
+export function registerFriends(app: Express, pool: Pool, presence: Presence) {
   function throttle(limit: number, requestsOnly = false) {
     return rateLimit({
       windowMs: 60_000,
@@ -113,7 +117,7 @@ export function registerFriends(app: Express, pool: Pool) {
   }
 
   app.get('/api/friends', async (_, res) => {
-    res.json(await getFriends(pool, userId(res)))
+    res.json(await getFriends(pool, userId(res), presence))
   })
   app.post('/api/friends/:id', throttle(20, true), async (req, res) => {
     const id = userId(res)

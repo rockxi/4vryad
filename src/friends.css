@@ -50,9 +50,6 @@ header:has(.friends-open) {
   .app header:has(nav button.friends-open) .float svg {
     font-size: clamp(17px, 5.3vw, 24px);
   }
-  .app header:has(nav button.friends-open) .logo {
-    font-size: 4.1vw;
-  }
   header .friends-open > b {
     font: 750 11px/15px var(--pop);
     min-width: 19px;
@@ -205,7 +202,7 @@ header:has(.friends-open) {
   justify-content: flex-start;
   min-height: 43px;
 }
-.friend-person span,
+.friend-person > span,
 .friend-person small {
   display: block;
   min-width: 0;
@@ -219,6 +216,38 @@ header:has(.friends-open) {
   color: var(--muted);
   font-size: 13px;
   font-weight: 750;
+}
+.friend-person small:has(.friend-presence) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  white-space: nowrap;
+}
+.friend-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.friend-presence::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #939ca8;
+}
+.friend-presence[data-online='true'] {
+  color: #08734d;
+}
+.friend-presence[data-online='true']::before {
+  background: #13b578;
+}
+:is([data-skin='cyber'], [data-skin='industrial']) .friend-presence[data-online='true'] {
+  color: #65e7af;
 }
 .friend-avatar {
   background: var(--pale);
