@@ -5,6 +5,7 @@ import { request } from './api'
 import { Chip } from './Setup'
 import { modeText } from './Modes'
 import { miniApp } from './telegram'
+import { ratingText } from './RatingChoice'
 
 export function WatchList({ watch, busy }: { watch: (code: string) => void; busy: boolean }) {
   const [page, setPage] = useState(0)
@@ -67,7 +68,9 @@ export function WatchList({ watch, busy }: { watch: (code: string) => void; busy
               })}
               <span className="live-info">
                 <small>
-                  {modeText(room)} · Ход {room.moves + 1}
+                  {modeText(room)}
+                  <br />
+                  Ход {room.moves + 1} · {ratingText(room.rated)}
                 </small>
                 <span>
                   <EyeIcon weight="fill" /> Смотреть

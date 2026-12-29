@@ -16,6 +16,12 @@
 .profile-options .profile-link {
   grid-column: 1 / -1;
 }
+.profile-options a.profile-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
 @media (max-width: 400px) {
   .profile-options .plain {
     font-size: 14px;

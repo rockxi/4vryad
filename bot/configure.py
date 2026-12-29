@@ -11,6 +11,7 @@ root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--profile', action='store_true')
 parser.add_argument('--photo', action='store_true')
+parser.add_argument('--commands', action='store_true', help='Register the command menu without changing the bot profile')
 transport = parser.add_mutually_exclusive_group()
 transport.add_argument('--webhook', action='store_true')
 transport.add_argument('--polling', action='store_true')
@@ -74,9 +75,6 @@ if options.profile:
         'Нажмите «Играть». Telegram откроет ваш игровой профиль без пароля.\n\n'
         'Разработчик @rockxi'
     )})
-    call('setMyCommands', json={'commands': [
-        {'command': key, 'description': desc} for key, desc in commands
-    ]})
     call('setChatMenuButton', json={'menu_button': menu})
 if options.photo:
     call('setMyProfilePhoto',
@@ -95,6 +93,12 @@ if options.webhook:
         'max_connections': 16, 'drop_pending_updates': False,
     })
 info = call('getWebhookInfo')
+if options.profile or options.commands:
+    if not info['url']:
+        commands.insert(3, ('notifications', 'Настроить уведомления в личном чате'))
+    call('setMyCommands', json={'commands': [
+        {'command': key, 'description': desc} for key, desc in commands
+    ]})
 print(json.dumps({
     'bot': me['username'],
     'name': call('getMyName')['name'],

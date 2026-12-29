@@ -22,6 +22,7 @@ import type { Api, Tournament, TournamentFormat, TournamentSummary, User } from 
 import { limits } from '../shared/clock'
 import { request } from './api'
 import { modeText } from './Modes'
+import { RatingChoice, ratingText } from './RatingChoice'
 import { miniApp } from './telegram'
 import { entrant, participant } from './useTournament'
 import { Bracket, Cup } from './Bracket'
@@ -44,6 +45,7 @@ type Props = {
 }
 const formats = { places: 'За все места', classic: 'На выбывание' }
 type Creation = {
+  rated: boolean
   name: string
   size: number
   format: TournamentFormat
@@ -61,6 +63,7 @@ function Create({
   user: User | null
 }) {
   const [size, setSize] = useState(4)
+  const [rated, setRated] = useState(true)
   const [format, setFormat] = useState<TournamentFormat>('places')
   const [name, setName] = useState('')
   const [mode, setMode] = useState<'blitz' | 'timed'>('blitz')
@@ -74,7 +77,7 @@ function Create({
       onSubmit={(e) => {
         e.preventDefault()
         if (name.trim() && [...name.trim()].length < 2) return
-        submit({ name: name.trim() || fallback, size, format, mode, seconds })
+        submit({ name: name.trim() || fallback, size, format, mode, seconds, rated })
       }}
     >
       <h2>Новый турнир</h2>
@@ -182,7 +185,8 @@ function Create({
           ))}
         </div>
       </div>
-      <small className="muted">Открытый турнир с Elo. Старт при полном наборе.</small>
+      <RatingChoice rated={rated} setRated={setRated} />
+      <small className="muted">Открытый турнир. Старт при полном наборе.</small>
       <button className="start" disabled={busy}>
         <PlusIcon weight="bold" />
         Создать турнир
@@ -295,7 +299,8 @@ function Directory({ navigate, active }: Pick<Props, 'navigate' | 'active'>) {
               <span className="cup-item-label">
                 <b>{t.name}</b>
                 <small>
-                  {formats[t.format]} · {t.champion ? 'Победитель · ' + t.champion : modeText(t)}
+                  {formats[t.format]} · {ratingText(t.rated)} ·{' '}
+                  {t.champion ? 'Победитель · ' + t.champion : modeText(t)}
                 </small>
               </span>
               <span className="cup-count">
@@ -432,7 +437,7 @@ function Competition({
           <h1>{t.name}</h1>
           <p className="muted">
             {formats[t.format]} · {modeText(t)} · {t.size}{' '}
-            {t.size === 3 || t.size === 4 ? 'игрока' : 'игроков'} · Elo
+            {t.size === 3 || t.size === 4 ? 'игрока' : 'игроков'} · {ratingText(t.rated)}
           </p>
         </div>
         {t.status !== 'cancelled' && <Invite code={t.code} notify={notify} />}

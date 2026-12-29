@@ -16,6 +16,7 @@ import {
   SpeakerSlashIcon,
   TrophyIcon,
   UserIcon,
+  UsersThreeIcon,
   XIcon,
 } from '@phosphor-icons/react'
 import '@fontsource-variable/nunito'
@@ -46,6 +47,14 @@ import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
 import { WatchList } from './Watch'
 import { Chat } from './Chat'
+import {
+  useFriends,
+  FriendsPanel,
+  FriendActions,
+  FriendNotice,
+  ChallengeForm,
+  type Person,
+} from './Friends'
 import { initialTournament, useTournament, entrant, currentMatch } from './useTournament'
 import { matchName } from '../shared/bracket'
 import { PlayerNavigation, profileLink, type PlayerPage } from './PlayerLink'
@@ -54,9 +63,19 @@ import { CompactClocks } from './Clocks'
 import { ModePicker } from './Modes'
 import { control, type TimeControl } from '../shared/clock'
 import { Looks, looks, Wordmark } from './Looks'
-import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from './telegram'
+import {
+  cleanLaunch,
+  signInTelegram,
+  telegramRoom,
+  useTelegram,
+  miniApp,
+  openRequests,
+  openMentions,
+} from './telegram'
 import './themes.css'
 import './social.css'
+import './friends.css'
+import './industrial.css'
 const Tournaments = lazy(() => import('./Tournaments').then((m) => ({ default: m.Tournaments })))
 const PlayerPanel = lazy(() => import('./PlayerPanel'))
 const initialPlayer = profileLink()
@@ -71,6 +90,8 @@ const titles = {
   approve: 'Вход на сайт',
   profile: 'Мой профиль',
   player: 'Профиль игрока',
+  friends: 'Друзья',
+  challenge: 'Вызов на бой',
   admin: 'Пользователи',
   rating: 'Рейтинг игроков',
   guide: 'Как играть',
@@ -112,6 +133,8 @@ function App() {
   const [profiles, setProfiles] = useState<PlayerPage[]>(initialPlayer ? [initialPlayer] : [])
   const [returnTo, setReturnTo] = useState<DialogName | 'chat' | null>(null)
   const profile = modal === 'player' ? profiles.at(-1) : undefined
+  const contacts = useFriends(user?.id, !!profile || modal === 'friends', notify)
+  const [duel, setDuel] = useState<{ person: Person; from: 'player' | 'friends' }>()
   const [startLink, setStartLink] = useState(false)
   const [pending, setPending] = useState('')
   const [inviteCode, setInviteCode] = useState(invitation)
@@ -119,6 +142,7 @@ function App() {
   const [level, setLevel] = useSaved<Level>('level', 2)
   const [choice, setChoice] = useSaved<Choice>('color', 'white')
   const [privateRoom, setPrivate] = useState(false)
+  const [rated, setRated] = useState(true)
   const [settings, customize] = useState<false | 'looks' | 'edit'>(false)
   const [serverOffsetMs, setOffset] = useState(0)
   const [timeControl, setControl] = useSaved<TimeControl>('timeControl', control())
@@ -126,6 +150,7 @@ function App() {
   const skin = Object.hasOwn(looks, savedSkin) ? savedSkin : 'classic'
   useLayoutEffect(() => {
     document.documentElement.dataset.skin = skin
+    document.body.style.backgroundColor = looks[skin].accent
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', looks[skin].accent)
   }, [skin])
   const [model, changeModel] = useSaved('model', defaultModel)
@@ -134,7 +159,7 @@ function App() {
   const [sound, setSound] = useSaved('sound', true)
   const [view, setView] = useState<{ type: 'reset' | 'top'; id: number }>({ type: 'reset', id: 0 })
   const [big, expand] = useState(false)
-  const ai = useLocal()
+  const ai = useLocal(user)
   const { local } = ai
   const match = room ?? local
   const showTournaments = page !== null && !match && !settings
@@ -244,7 +269,42 @@ function App() {
   }, [modal, chatOpen])
   const live = (!!local && !local.winner) || room?.status === 'playing'
   const playing = !watching && live
+  const unavailable = competing
+    ? 'Вызовы доступны после участия в турнире.'
+    : watching
+      ? 'Для вызова выйдите из режима наблюдения.'
+      : room?.status === 'waiting'
+        ? 'У вас уже есть комната. Сначала закройте её.'
+        : playing
+          ? 'Вызовы доступны после завершения партии.'
+          : busy
+            ? 'Дождитесь завершения запроса.'
+            : ''
+  function showFriends(requests = false) {
+    contacts.setTab(requests || contacts.count ? 'requests' : 'list')
+    contacts.setQuery('')
+    setChatOpen(false)
+    open('friends')
+  }
+  const interactions = {
+    contacts,
+    unavailable,
+    requests: () => showFriends(true),
+    challenge: (person: Person) => {
+      if (unavailable) return
+      setDuel({ person, from: profile ? 'player' : 'friends' })
+      open('challenge')
+    },
+  }
   const inChatRoom = !watching && room && (room.status === 'playing' || room.status === 'finished')
+  const canChat = !match || !!inChatRoom || room?.status === 'waiting'
+  const launchHandled = useRef(false)
+  useEffect(() => {
+    if (!ready || launchHandled.current || !user || modal) return
+    launchHandled.current = true
+    if (openRequests) showFriends(true)
+    else if (openMentions && canChat) setChatOpen(true)
+  }, [ready, user, modal, canChat])
   useTelegram(
     playing,
     looks[skin].accent,
@@ -252,17 +312,19 @@ function App() {
       ? () => setChatOpen(false)
       : profile
         ? backProfile
-        : modal
-          ? close
-          : settings
-            ? () => customize(false)
-            : big
-              ? () => expand(false)
-              : !playing && match
-                ? exitResult
-                : showTournaments
-                  ? () => tournaments(page ? '' : null)
-                  : null,
+        : modal === 'challenge' && duel
+          ? () => open(duel.from)
+          : modal
+            ? close
+            : settings
+              ? () => customize(false)
+              : big
+                ? () => expand(false)
+                : !playing && match
+                  ? exitResult
+                  : showTournaments
+                    ? () => tournaments(page ? '' : null)
+                    : null,
   )
   const showSmallClocks = (big || !!settings) && live && match && match.mode !== 'classic'
   function home() {
@@ -383,6 +445,8 @@ function App() {
       const { room: r } = await request<{ room: Room }>(path, body)
       setOffset(r.serverNow - (sentAt + Date.now()) / 2)
       if (after === 'enter') {
+        setPage(null)
+        contacts.refresh()
         setChatOpen(false)
         look('reset')
         ai.end()
@@ -414,7 +478,7 @@ function App() {
     if (action === 'create')
       await onlineAction(
         '/api/rooms',
-        { hostColor: pick(choice), isPrivate: privateRoom, ...timeControl },
+        { hostColor: pick(choice), isPrivate: privateRoom, rated, ...timeControl },
         'enter',
       )
     else await onlineAction('/api/rooms/' + action + '/join', {}, 'enter')
@@ -435,9 +499,10 @@ function App() {
         const color =
           state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
         notify(
-          state.room.winner === color
+          (state.room.winner === color
             ? 'Предыдущая партия выиграна по времени.'
-            : 'В предыдущей партии у вас закончилось время.',
+            : 'В предыдущей партии у вас закончилось время.') +
+            (state.room.rated === false ? ' Рейтинг не изменился.' : ''),
         )
       }
       if (state.room && !previousResult) {
@@ -528,6 +593,16 @@ function App() {
           '/api/rooms/' + code + (watching ? '/watch' : ''),
         )
         if (disposed || !room) return
+        if (room.status === 'waiting' && room.expiresAt && r.status === 'cancelled') {
+          reset()
+          contacts.refresh()
+          notify(
+            Date.parse(room.expiresAt) <= r.serverNow
+              ? 'Время на ответ истекло'
+              : 'Вызов больше не активен',
+          )
+          return
+        }
         const changedRound = r.round !== room.round
         const changedOffer = r.rematch?.id !== room.rematch?.id
         if (changedOffer || (r.status === 'playing' && r.mode !== 'classic'))
@@ -665,11 +740,26 @@ function App() {
               <BookOpenIcon weight="fill" />
               <span>Как играть</span>
             </button>
-            {ready && (!match || inChatRoom) && (
+            {user && (
+              <button
+                className="float friends-open"
+                onClick={() => showFriends()}
+                aria-label="Друзья"
+                title="Друзья и приглашения"
+              >
+                <UsersThreeIcon weight="fill" />
+                <span>Друзья</span>
+                {contacts.count > 0 && (
+                  <b aria-hidden="true">{contacts.count > 99 ? '99+' : contacts.count}</b>
+                )}
+              </button>
+            )}
+            {ready && canChat && (
               <Chat
                 user={user}
                 serverOffsetMs={serverOffsetMs}
-                room={room}
+                room={inChatRoom ? room : null}
+                initialGlobal={openMentions && !launchHandled.current}
                 docked={docked}
                 dockTarget={dockTarget}
                 open={docked ? showDock : chatOpen}
@@ -732,6 +822,13 @@ function App() {
             </button>
           </div>
         </header>
+        {user && (
+          <FriendNotice
+            contacts={contacts}
+            show={interactions.requests}
+            visible={!modal && !notice && !match && !settings && !chatOpen}
+          />
+        )}
         {showTournaments ? (
           <Suspense
             fallback={
@@ -780,7 +877,7 @@ function App() {
                   close={() => customize(false)}
                 />
               ) : room?.status === 'waiting' ? (
-                <Waiting room={room} busy={busy} leave={leave} />
+                <Waiting room={room} busy={busy} leave={leave} serverOffsetMs={serverOffsetMs} />
               ) : match ? (
                 <Match
                   watching={watching}
@@ -819,6 +916,8 @@ function App() {
                     setChoice,
                     privateRoom,
                     setPrivate,
+                    rated,
+                    setRated,
                     start,
                   }}
                   openRooms={() => open('rooms')}
@@ -947,6 +1046,16 @@ function App() {
                 aria-describedby={undefined}
               >
                 <div className="row dialog-header">
+                  {modal === 'challenge' && duel && (
+                    <button
+                      className="close"
+                      aria-label="Назад"
+                      disabled={busy}
+                      onClick={() => open(duel.from)}
+                    >
+                      <ArrowLeftIcon weight="bold" />
+                    </button>
+                  )}
                   {profile && (profile.replay || profiles.length > 1 || returnTo) && (
                     <button className="close" aria-label="Назад" onClick={backProfile}>
                       <ArrowLeftIcon weight="bold" />
@@ -957,6 +1066,19 @@ function App() {
                     <XIcon weight="bold" />
                   </Dialog.Close>
                 </div>
+                {modal === 'friends' && user && (
+                  <FriendsPanel {...interactions} self={user.id} accept={(code) => void enter(code)} />
+                )}
+                {modal === 'challenge' && user && duel && (
+                  <ChallengeForm
+                    opponent={duel.person}
+                    time={timeControl}
+                    busy={busy}
+                    send={(options) =>
+                      void onlineAction('/api/challenges/' + duel.person.id, options, 'enter')
+                    }
+                  />
+                )}
                 {profile && (
                   <Suspense fallback={<p role="status">Загрузка…</p>}>
                     {playing && match?.mode !== 'classic' && (
@@ -974,6 +1096,11 @@ function App() {
                       <PlayerPanel
                         key={profile.id}
                         profile={profile}
+                        actions={
+                          user && profile.id !== user.id
+                            ? (person) => <FriendActions {...interactions} person={person} />
+                            : undefined
+                        }
                         update={updateProfile}
                         viewerId={user?.id}
                         model={model}
@@ -1039,7 +1166,9 @@ function App() {
                   <div className="stack">
                     <p>
                       {room
-                        ? 'Если сдаться, вам засчитают поражение и пересчитают рейтинг Elo.'
+                        ? room.rated === false
+                          ? 'Если сдаться, вам засчитают поражение. Рейтинг останется прежним.'
+                          : 'Если сдаться, вам засчитают поражение и пересчитают рейтинг Elo.'
                         : 'Партия с ботом не влияет на рейтинг. Вернуться к ней после выхода не получится.'}
                     </p>
                     <button className="primary" onClick={close}>

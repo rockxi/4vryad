@@ -117,6 +117,23 @@ export function decorations(skin: Skin = 'classic') {
     ctx.moveTo(2.265, 2.37)
     ctx.lineTo(2.265, 2.436)
     ctx.stroke()
+  } else if (skin === 'industrial') {
+    ctx.save()
+    ctx.scale(0.01, 0.01)
+    ctx.font = '900 17px Arial, sans-serif'
+    ctx.fillStyle = '#161a1d'
+    ctx.fillText('4 В РЯД', -220, 247.8)
+    ctx.fillStyle = '#d5dce1'
+    ctx.fillText('4 В РЯД', -220, 246.5)
+    ctx.restore()
+    ctx.fillStyle = '#d5dce1'
+    for (let i = 0; i <= 40; i++) {
+      const height = i % 5 ? 0.04 : 0.092
+      ctx.fillRect(-1.295 + i * 0.067, 2.5 - height, 0.011, height)
+    }
+    ctx.fillStyle = '#ff7829'
+    ctx.transform(1, 0, -0.48, 1, 1.18, 0)
+    for (let i = 0; i < 4; i++) ctx.fillRect(1.59 + 0.152 * i, 2.381, 0.095, 0.155)
   } else if (skin === 'cyber') {
     ctx.font = '900 .157px monospace'
     ctx.fillStyle = '#79fcff'

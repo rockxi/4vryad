@@ -65,14 +65,48 @@ export async function invalidateRematches(db: PoolClient, ids: string[]) {
   )
 }
 
-export async function ensureFree(db: PoolClient, id: string, session: string) {
-  await checkSession(db, id, session)
+// An invitation reserves only the host. The invitee may choose another
+// room or a tournament. Release all other waiting hosts when that happens.
+export async function cancelInvitations(db: PoolClient, ids: string[], except?: string) {
+  await db.query(
+    `UPDATE rooms SET status='cancelled', reason='cancel'
+     WHERE invited_id=ANY($1::uuid[]) AND status='waiting' AND code IS DISTINCT FROM $2`,
+    [ids, except ?? null],
+  )
+}
+
+async function requireIdle(db: PoolClient, id: string, target = false) {
+  await db.query(
+    `UPDATE rooms SET status='cancelled', reason='cancel'
+     WHERE host_id=$1 AND status='waiting' AND invite_expires_at <= clock_timestamp()`,
+    [id],
+  )
   const result = await db.query(
     `SELECT 1 FROM rooms r WHERE (r.host_id=$1 OR r.guest_id=$1) AND r.status IN ('waiting','playing')`,
     [id],
   )
-  if (result.rowCount) throw new HttpError(409, 'Сначала завершите текущую партию')
-  if (await activeTournament(db, [id])) throw new HttpError(409, 'Сначала завершите участие в турнире')
+  if (result.rowCount)
+    throw new HttpError(
+      409,
+      target ? 'Игрок уже занят в другой комнате' : 'Сначала завершите текущую партию',
+    )
+  if (await activeTournament(db, [id]))
+    throw new HttpError(
+      409,
+      target ? 'Игрок участвует в турнире' : 'Сначала завершите участие в турнире',
+    )
+}
+
+export async function ensureFree(
+  db: PoolClient,
+  id: string,
+  session: string,
+  { joining, inviting }: { joining?: string; inviting?: string } = {},
+) {
+  await checkSession(db, id, session)
+  await requireIdle(db, id)
+  if (inviting) await requireIdle(db, inviting, true)
+  await cancelInvitations(db, [id], joining)
   await invalidateRematches(db, [id])
   await db.query('DELETE FROM unseen_timeout WHERE user_id=$1', [id])
 }

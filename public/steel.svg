@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="256" viewBox="0 0 320 256">
+  <defs>
+    <filter id="mill" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".019 .48" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <pattern id="marks" width="80" height="64" patternUnits="userSpaceOnUse">
+      <path d="M0 0H80M0 0V64" stroke="#dae4f1" opacity=".1"/>
+      <path d="M37 32h6m-3-3v6" stroke="#e1eaf1" opacity=".22"/>
+    </pattern>
+  </defs>
+  <path fill="#fff" filter="url(#mill)" opacity=".18" d="M0 0h320v256H0z"/>
+  <path fill="url(#marks)" d="M0 0h320v256H0z"/>
+</svg>

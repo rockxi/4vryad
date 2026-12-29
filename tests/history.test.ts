@@ -245,6 +245,13 @@ test('player history on a private PostgreSQL instance', { skip }, async (t) => {
     'linking accounts transfers private game access while revoking the original session',
     async () => {
       const tg = await signup('Игрок', 888123)
+      // The two profiles can have overlapping friends, a pending request
+      // between them and a separate outgoing request to a fourth player.
+      await tg.call('/friends/' + alice.id, { action: 'request' })
+      await alice.call('/friends/' + third.id, { action: 'request' })
+      await tg.call('/friends/' + third.id, { action: 'request' })
+      await third.call('/friends/' + tg.id, { action: 'accept' })
+      await tg.call('/friends/' + bob.id, { action: 'request' })
       const { path, game } = await play(tg, third, true)
       await third.call(path + '/leave', { round: 1 })
       const { code } = await tg.call('/link/code', { initData: tg.initData })
@@ -254,6 +261,15 @@ test('player history on a private PostgreSQL instance', { skip }, async (t) => {
         expectedId: alice.id,
       })
       await alice.call('/link/confirm', { token, keep: 'email' })
+      const merged = await alice.call('/friends')
+      assert.equal(merged.friends.length, 1)
+      assert.equal(merged.friends[0].id, third.id)
+      assert.deepEqual(merged.incoming, [])
+      assert.equal(merged.outgoing.length, 1)
+      assert.equal(merged.outgoing[0].id, bob.id)
+      assert.equal((await third.call('/friends')).friends[0].id, alice.id)
+      assert.equal((await bob.call('/friends')).incoming[0].id, alice.id)
+      await tg.call('/friends', undefined, 401)
       await guest(tg.path, undefined, 404)
       await tg.call(third.path + game + '1', undefined, 404)
       await guest(alice.path + game + '1', undefined, 404)

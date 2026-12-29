@@ -37,6 +37,25 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (admin) WHERE admin;
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE status = 'active';
 
+-- Existing wins all counted for Elo. Future casual games count in total
+-- statistics but cannot improve a player's tie-break at the same rating.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS rated_wins integer;
+UPDATE users SET rated_wins=wins WHERE rated_wins IS NULL;
+ALTER TABLE users ALTER COLUMN rated_wins SET DEFAULT 0, ALTER COLUMN rated_wins SET NOT NULL;
+
+-- A pair has exactly one relationship, including while a request is pending.
+CREATE TABLE IF NOT EXISTS friendships (
+  sender_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  recipient_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  accepted boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CHECK (sender_id <> recipient_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS friendships_pair ON friendships
+  (least(sender_id,recipient_id), greatest(sender_id,recipient_id));
+CREATE INDEX IF NOT EXISTS friendships_sender ON friendships(sender_id);
+CREATE INDEX IF NOT EXISTS friendships_recipient ON friendships(recipient_id);
+
 -- The public path is an opaque version, never an external URL or a Telegram ID.
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS avatar text CHECK (avatar ~ '^/api/avatars/[0-9a-f-]{36}[.]webp$'),
@@ -142,6 +161,13 @@ CREATE TABLE IF NOT EXISTS rooms (
 CREATE INDEX IF NOT EXISTS rooms_host ON rooms (host_id);
 CREATE INDEX IF NOT EXISTS rooms_guest ON rooms (guest_id);
 CREATE INDEX IF NOT EXISTS rooms_open ON rooms (created_at DESC) WHERE status = 'waiting' AND NOT is_private;
+ALTER TABLE rooms
+  ADD COLUMN IF NOT EXISTS rated boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS invited_id uuid REFERENCES users ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS invite_expires_at timestamptz;
+CREATE INDEX IF NOT EXISTS rooms_invited ON rooms(invited_id) WHERE invited_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rooms_invite_deadline ON rooms(invite_expires_at)
+  WHERE status='waiting' AND invite_expires_at IS NOT NULL;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS finished_at timestamptz;
 CREATE INDEX IF NOT EXISTS rooms_live ON rooms(created_at DESC, code) WHERE status='playing' AND NOT is_private;
 
@@ -252,6 +278,7 @@ CREATE TABLE IF NOT EXISTS tournaments (
 );
 CREATE INDEX IF NOT EXISTS tournaments_owner ON tournaments(owner_id);
 CREATE INDEX IF NOT EXISTS tournaments_status ON tournaments(status, created_at DESC);
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS rated boolean NOT NULL DEFAULT true;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS format text NOT NULL DEFAULT 'classic'
   CHECK (format IN ('classic', 'places'));
 
@@ -277,3 +304,23 @@ UPDATE tournament_entries e SET place=CASE WHEN t.matches->-1->>'winner'=e.id::t
       (t.matches->-1->>'status'='finished' AND e.id::text IN (t.matches->-1->>'a',t.matches->-1->>'b')));
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS tournament_code text REFERENCES tournaments;
 CREATE INDEX IF NOT EXISTS rooms_tournament ON rooms(tournament_code) WHERE tournament_code IS NOT NULL;
+
+-- Transactional delivery queue for the polling bot. Never redirect queued
+-- notifications to a newly linked account. Finished deliveries leave no payload.
+CREATE TABLE IF NOT EXISTS telegram_notifications (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  telegram_id bigint NOT NULL,
+  actor_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('mention','friend','challenge','result')),
+  payload jsonb NOT NULL,
+  room_code text REFERENCES rooms ON DELETE CASCADE,
+  offer_id uuid,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  expires_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '24 hours'),
+  next_try timestamptz NOT NULL DEFAULT clock_timestamp(),
+  attempts integer NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS telegram_notifications_ready ON telegram_notifications(next_try);
+CREATE INDEX IF NOT EXISTS telegram_notifications_target ON telegram_notifications(user_id);
+CREATE INDEX IF NOT EXISTS telegram_notifications_actor ON telegram_notifications(actor_id);

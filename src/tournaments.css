@@ -63,7 +63,7 @@
   gap: 20px;
 }
 .cup-create {
-  gap: 18px;
+  gap: 15px;
 }
 .cup-create .field {
   gap: 9px;
@@ -837,15 +837,36 @@
     inset: -4px 0;
   }
 }
-@media (min-width: 900px) and (max-height: 810px) {
-  .cup-create {
-    gap: 12px;
+@media (max-height: 810px) {
+  .app main.tournaments:has(.cup-create) {
+    padding-block: 10px;
   }
-  .cup-grid .panel {
-    padding-block: 19px;
+  .cup-nav:has(+ .cup-grid) {
+    margin-bottom: 12px;
+  }
+  .cup-grid .cup-create {
+    padding-block: 14px;
+    gap: 9px;
   }
   .cup-create .field {
-    gap: 7px;
+    gap: 6px;
+  }
+  .cup-create .segments button {
+    height: 35px;
+  }
+  .cup-create .start {
+    height: 46px;
+  }
+  .cup-create input {
+    height: 40px;
+  }
+  .cup-create :is(.size-step, .size-controls > button, .cup-times button) {
+    min-height: 38px;
+  }
+}
+@media (min-width: 900px) and (max-height: 810px) {
+  .cup-grid .cup-list {
+    padding-block: 17px;
   }
   .cup-detail {
     gap: 13px;

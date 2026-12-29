@@ -16,7 +16,7 @@ import { Chip } from './Setup'
 import { ShareWatch } from './Watch'
 import { PlayerLink } from './PlayerLink'
 import { Avatar } from './Avatar'
-import { ModeLabel, PlayerClock } from './Clocks'
+import { ModeLabel, OfferClock, PlayerClock } from './Clocks'
 
 type Props = {
   watching: boolean
@@ -34,20 +34,6 @@ type Props = {
   reset: () => void
   replay: () => void
   rematch: (action: RematchAction) => void
-}
-
-function OfferClock({ expiresAt, offset = 0 }: { expiresAt: number; offset?: number }) {
-  const [, update] = useState(0)
-  useEffect(() => {
-    const tick = window.setInterval(() => update((v) => v + 1), 1000)
-    return () => clearInterval(tick)
-  }, [])
-  const left = Math.max(0, Math.ceil((expiresAt - Date.now() - offset) / 1000))
-  return (
-    <span role="timer" aria-label="Время на ответ">
-      {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
-    </span>
-  )
 }
 
 function FirstMove({ start, offset = 0 }: { start: number; offset?: number }) {
@@ -150,7 +136,7 @@ export function Match({
             Режим наблюдателя
           </div>
         )}
-        <div className="status" aria-live="polite">
+        <div className="status" aria-live="polite" data-unrated={room?.rated === false}>
           <h1>
             {!watching && winner === myColor && <TrophyIcon weight="fill" />}
             {status}
@@ -158,7 +144,7 @@ export function Match({
           <small>
             {!done
               ? 'Ход ' + (moves + 1)
-              : cancelled
+              : cancelled || room?.rated === false
                 ? 'Без рейтинга'
                 : room && !watching
                   ? (score > 0 ? '+' : '') + score + ' Elo'
@@ -166,6 +152,7 @@ export function Match({
           </small>
         </div>
         <ModeLabel mode={match.mode} seconds={match.seconds} />
+        {!done && room?.rated === false && <span className="unrated-label">Без рейтинга</span>}
         {room?.tournament && (
           <span className="cup-round-label">
             {stage || 'Турнир'}
@@ -309,11 +296,15 @@ const guide = [
   ],
   [
     'Выберите соперника',
-    'С ботом можно играть без регистрации. Для игры вдвоём войдите в аккаунт и откройте «Онлайн». Создайте комнату и пришлите другу ссылку или введите его код.',
+    'С ботом можно играть без регистрации. Для игры вдвоём войдите в аккаунт и откройте «Онлайн». Выберите «На рейтинг» или «Без рейтинга», создайте комнату и пришлите другу ссылку. Если у вас уже есть код, нажмите «Найти комнату».',
   ],
   [
     'Выберите время',
     'В классической партии часов нет. В блице у каждого игрока свой запас времени на всю партию. В режиме «Ограничение по времени» отсчёт начинается заново на каждом ходу.',
+  ],
+  [
+    'Пригласите друга',
+    'Откройте «Друзья» → «Найти» или выберите имя в рейтинге. Нажмите «В друзья» для отправки заявки или «Вызвать на бой» для личного приглашения. На ответ есть пять минут. В закрытой комнате место закреплено за приглашённым игроком, в открытой его может занять любой.',
   ],
   [
     'Смотрите открытые партии',
@@ -366,8 +357,8 @@ export function Guide({ close }: { close: () => void }) {
           )}
           {i === 3 && (
             <p>
-              Рейтинг Elo начинается с 1200 и меняется только в онлайн-партиях. Если сдаться,
-              засчитывается поражение.
+              Начальный рейтинг Elo — 1200. Партии без рейтинга попадают в историю и статистику, а Elo
+              остаётся прежним. Если сдаться, засчитывается поражение.
             </p>
           )}
           {i === 4 && (

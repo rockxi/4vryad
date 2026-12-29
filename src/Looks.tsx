@@ -9,6 +9,7 @@ export const looks = {
   construct: { name: 'Конструктивизм', bg: 'construct', accent: '#f3e2c7' },
   nordic: { name: 'Скандинавский', bg: 'nordic', accent: '#e9dfc8' },
   bricks: { name: 'Лего', bg: 'bricks', accent: '#ffce00' },
+  industrial: { name: 'Индустриальная', bg: 'industrial', accent: '#24282b' },
 } as const
 
 export function Wordmark({ skin }: { skin: Skin }) {

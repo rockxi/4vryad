@@ -387,6 +387,17 @@ export function Profile({
                 {user.telegram ? 'Связать с почтой' : 'Связать с Telegram'}
               </button>
             )}
+            {user.telegram && (
+              <a
+                className="plain profile-link"
+                href="https://t.me/vryad4_bot?start=notifications"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <TelegramLogoIcon size={19} weight="fill" />
+                Уведомления в Telegram
+              </a>
+            )}
           </div>
           <div className="account-stats">
             <div className="account-score">
@@ -477,7 +488,8 @@ export function Leaderboard({ user }: { user: User | null }) {
   return (
     <div className="stack account">
       <div className="muted">
-        У каждого игрока на старте 1200 очков Эло. На рейтинг влияют только партии с другими игроками.
+        На старте у каждого игрока 1200 очков Эло. Партии без рейтинга учитываются в статистике, но не
+        меняют число очков.
       </div>
       {!data.players.length ? (
         <div className="account-empty">

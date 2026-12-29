@@ -333,15 +333,22 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       DROP CONSTRAINT rooms_valid_reason,
       ADD CONSTRAINT rooms_reason_check CHECK(reason IN ('line','draw','resign','cancel','moderation')),
       DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock,
+      DROP COLUMN rated, DROP COLUMN invited_id, DROP COLUMN invite_expires_at,
       DROP COLUMN round, DROP COLUMN rematch_open, DROP COLUMN rematch_id,
       DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at,
       DROP COLUMN move_log, DROP COLUMN tournament_code;
+      ALTER TABLE users DROP COLUMN rated_wins;
       DROP TABLE tournament_entries, tournaments;
       ALTER TABLE unseen_timeout DROP COLUMN round;
       DROP TABLE room_rounds`)
     await migrate(pool)
     await migrate(pool)
     samePosition((await alice('/me')).room, played)
+    assert.equal(played.rated, true)
+    assert.equal(
+      (await pool.query('SELECT 1 FROM users WHERE rated_wins IS DISTINCT FROM wins')).rowCount,
+      0,
+    )
     assert.equal(
       (await pool.query('SELECT move_log FROM rooms WHERE code=$1', [room.code])).rows[0].move_log,
       null,
@@ -1620,12 +1627,13 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
         [cup.code],
       )
       await pool.query(
-        'ALTER TABLE tournaments DROP COLUMN format; ALTER TABLE tournament_entries DROP COLUMN place',
+        'ALTER TABLE tournaments DROP COLUMN format, DROP COLUMN rated; ALTER TABLE tournament_entries DROP COLUMN place',
       )
       await migrate(pool)
       await migrate(pool)
       const restored = await readCup(cups + '/' + past.code)
       assert.equal(restored.format, 'classic')
+      assert.equal(restored.rated, true)
       assert.equal(restored.entries.find((e) => e.place === 1)?.name, past.champion)
       assert.equal(restored.champion, past.champion)
       const live = cup.matches.find((m) => m.status === 'playing')!

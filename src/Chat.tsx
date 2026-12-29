@@ -38,6 +38,7 @@ type Props = {
   docked?: boolean
   dockTarget?: HTMLElement | null
   rematchNotice?: ReactNode
+  initialGlobal?: boolean
 }
 
 const clock = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' })
@@ -321,11 +322,12 @@ function ChatPanel({
   docked,
   dockTarget,
   rematchNotice,
+  initialGlobal,
 }: Props) {
   const title = room ? 'Чат партии' : 'Общий чат'
   const myTurn = room && (room.turn === room.hostColor) === (room.host.id === user?.id)
   const dock = docked && !room
-  const [isPrivate, setPrivate] = useState(!!room)
+  const [isPrivate, setPrivate] = useState(!!room && !initialGlobal)
   const lobby = useChannel('/api/chat', open && !isPrivate && (!dock || !!dockTarget), user?.id)
   const party = useChannel(
     room ? '/api/rooms/' + room.code + '/chat' : null,

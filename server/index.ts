@@ -8,6 +8,7 @@ import { purgeLinks } from './links.ts'
 import { maintainAvatars } from './avatars.ts'
 import { avatarStorage } from './minio.ts'
 import { telegramAvatar } from './telegram-avatar.ts'
+import { startNotifications } from './notifications.ts'
 
 const pool = new Pool({ connectionTimeoutMillis: 5000, statement_timeout: 10000 })
 pool.on('error', (err) => console.error('PostgreSQL pool error', err.name))
@@ -33,6 +34,7 @@ async function main() {
   }
   const port = Number(PORT ?? 3000)
   const server = app.listen(port, () => console.log(`Listening on port ${port}`))
+  const stopNotifications = startNotifications(pool, process.env.TG_NOTIFICATIONS_SOCKET)
   let ticking = false
   const tick = async () => {
     if (ticking) return
@@ -60,6 +62,7 @@ async function main() {
   const stop = () => {
     clearInterval(interval)
     clearInterval(cleanupInterval)
+    stopNotifications()
     server.close(() => void pool.end())
   }
   process.once('SIGTERM', stop)

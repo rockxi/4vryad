@@ -22,7 +22,7 @@ import {
   userId,
 } from './lobby.ts'
 
-const summary = `t.code, t.name, t.format, t.size, t.mode, t.seconds, t.created_at AS "createdAt",
+const summary = `t.code, t.name, t.format, t.size, t.mode, t.seconds, t.rated, t.created_at AS "createdAt",
   t.owner_id AS "ownerId", CASE WHEN ${expiredSignup} THEN 'cancelled' ELSE t.status END AS status,
   CASE WHEN w.id IS NOT NULL THEN coalesce(u.name,'Удалённый игрок') END AS champion`
 const tables = `FROM tournaments t
@@ -91,8 +91,8 @@ async function openGame(db: PoolClient, t: Tournament, match: TournamentMatch, c
     // opening move may still be played immediately, which starts the next clock.
     const result = await db.query(
       `INSERT INTO rooms
-      (code, tournament_code, host_id, guest_id, host_color, is_private, status, board, mode, seconds, clock)
-      VALUES ($1,$2,$3,$4,$5,false,'playing',$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+      (code, tournament_code, host_id, guest_id, host_color, is_private, status, board, mode, seconds, clock, rated)
+      VALUES ($1,$2,$3,$4,$5,false,'playing',$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
       [
         code,
         t.code,
@@ -103,6 +103,7 @@ async function openGame(db: PoolClient, t: Tournament, match: TournamentMatch, c
         t.mode,
         t.seconds,
         initialClock(t, Date.now() + 15_000),
+        t.rated,
       ],
     )
     if (result.rowCount) {
@@ -254,7 +255,8 @@ async function addEntry(db: PoolClient, code: string, id: string) {
 }
 
 async function create(db: PoolClient, id: string, session: string, body: Record<string, unknown>) {
-  const { size, mode, seconds, format = 'classic' } = body
+  const { size, mode, seconds, format = 'classic', rated = true } = body
+  if (typeof rated !== 'boolean') throw new HttpError(400, 'Выберите, учитывать ли рейтинг')
   if (format !== 'classic' && format !== 'places') throw new HttpError(400, 'Выберите формат турнира')
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if ([...name].length < 2 || name.length > 48 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name))
@@ -275,9 +277,9 @@ async function create(db: PoolClient, id: string, session: string, body: Record<
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = newCode()
     const inserted = await db.query(
-      `INSERT INTO tournaments(code,owner_id,name,size,mode,seconds,format)
-      VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-      [code, id, name, size, mode, tc.seconds, format],
+      `INSERT INTO tournaments(code,owner_id,name,size,mode,seconds,format,rated)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+      [code, id, name, size, mode, tc.seconds, format, rated],
     )
     if (!inserted.rowCount) continue
     await addEntry(db, code, id)

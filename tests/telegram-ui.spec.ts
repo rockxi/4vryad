@@ -71,6 +71,10 @@ test('Telegram Mini App signs in on launch and allows editing the player name', 
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText(player.name, { exact: true })).toBeVisible()
   await expect(dialog.getByText('Вход через Telegram', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Уведомления в Telegram' })).toHaveAttribute(
+    'href',
+    'https://t.me/vryad4_bot?start=notifications',
+  )
   await expect(dialog.getByRole('button', { name: 'Сменить пароль' })).toHaveCount(0)
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   await dialog.getByRole('button', { name: 'Изменить имя' }).click()

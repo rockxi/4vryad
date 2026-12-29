@@ -6,8 +6,10 @@ import type { Pool } from 'pg'
 import { registerAccounts } from './accounts.ts'
 import { avatarSync, registerAvatars, type Avatars } from './avatars.ts'
 import { registerChat } from './chat.ts'
+import { registerFriends } from './friends.ts'
 import { HttpError } from './db.ts'
 import { registerHistory } from './history.ts'
+import { registerPractice } from './practice.ts'
 import { registerRooms } from './rooms.ts'
 import { registerTournaments } from './tournaments.ts'
 
@@ -97,7 +99,9 @@ export function createApp(
     next()
   })
   registerHistory(app, pool)
+  registerPractice(app, pool)
   registerChat(app, pool)
+  registerFriends(app, pool)
   registerRooms(app, pool)
   registerTournaments(app, pool)
   app.use('/api', (_, res) => {

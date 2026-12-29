@@ -1,3 +1,5 @@
+import { notificationMenu } from './notifications.mjs'
+
 const bot = 'vryad4_bot'
 const help = [
   'Команды игры «4 в ряд 3D»',
@@ -21,7 +23,7 @@ const texts = {
 }
 
 // Shared by webhook replies and the polling worker.
-export function reply(message, appURL) {
+export function reply(message, appURL, notifications) {
   const chat = message?.chat
   if (!Number.isSafeInteger(chat?.id) || !chat.id || typeof message.text !== 'string') return
   const personal = chat.type === 'private'
@@ -32,6 +34,14 @@ export function reply(message, appURL) {
   const command = /^\/([a-z0-9_]+)(?:@([a-z0-9_]+))?(?:\s+(\S+))?$/i.exec(message.text.trim())
   if (!command || (command[2] && command[2].toLowerCase() !== bot)) return
   const name = command[1].toLowerCase()
+  const canNotify = notifications && personal && chat.id > 0 && message.from?.id === chat.id
+  if (canNotify && (name === 'notifications' || (name === 'start' && command[3] === 'notifications'))) {
+    return {
+      method: 'sendMessage',
+      chat_id: chat.id,
+      ...notificationMenu(notifications, chat.id),
+    }
+  }
   let text
   if (name === 'privacy') {
     const policy = new URL('/privacy.html', appURL)
@@ -42,6 +52,16 @@ export function reply(message, appURL) {
   } else if (Object.hasOwn(texts, name)) text = texts[name]
   else if (personal) text = help
   else return
+
+  if (canNotify) {
+    if (name === 'start')
+      text +=
+        '\n\nУведомления о партиях, вызовах, друзьях и упоминаниях включены по умолчанию. Выберите, что получать, в /notifications.'
+    if (text === help) text += '\n/notifications — настроить уведомления'
+    if (name === 'privacy')
+      text +=
+        '\n\nДля уведомлений бот сохраняет ваши настройки по Telegram ID и на двое суток запоминает номера событий, чтобы не отправлять их повторно. Отключить уведомления можно в /notifications.'
+  }
 
   const arg = command[3] ?? ''
   const room =

@@ -7,7 +7,7 @@ import { HttpError, transaction } from './db.ts'
 import { telegramIdentity } from './telegram.ts'
 import { cancelLogin, redeemLogin, reviewLogin, startLogin } from './telegram-login.ts'
 import { confirmLink, createLinkCode, previewLink, type LinkSession } from './links.ts'
-import { invalidateRematches } from './lobby.ts'
+import { cancelInvitations, invalidateRematches } from './lobby.ts'
 import { removeFromTournament } from './tournaments.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses, avatar'
@@ -207,6 +207,10 @@ async function moderate(db: PoolClient, id: string, action: unknown) {
   if (target.admin) throw new HttpError(403, 'Нельзя изменить аккаунт администратора')
   if (action !== 'active') {
     await db.query('DELETE FROM sessions WHERE user_id = $1', [id])
+    await db.query('DELETE FROM friendships WHERE NOT accepted AND (sender_id=$1 OR recipient_id=$1)', [
+      id,
+    ])
+    await cancelInvitations(db, [id])
     await invalidateRematches(db, [id])
     await removeFromTournament(db, id)
     await db.query(
@@ -535,7 +539,7 @@ export function registerAccounts(
   app.get('/api/leaderboard', async (_, res) => {
     const { rows: players } = await pool.query(`SELECT ${playerColumns} FROM users
       WHERE status='active' AND (NOT admin OR wins+losses+draws > 0)
-      ORDER BY rating DESC, wins DESC, created_at LIMIT 100`)
+      ORDER BY rating DESC, rated_wins DESC, created_at LIMIT 100`)
     res.json({ players })
   })
 

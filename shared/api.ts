@@ -1,5 +1,6 @@
 import type { Clock, TimeControl } from './clock.ts'
 import type { Board, Color, Point } from './game.ts'
+import type { Friends } from './friends.ts'
 
 export interface Player {
   avatar?: string | null
@@ -38,6 +39,9 @@ export interface ManagedUser extends User {
 }
 
 export interface LobbyRoom extends TimeControl {
+  rated?: boolean
+  invited?: Player | null
+  expiresAt?: string | null // direct challenge deadline (ISO)
   code: string // 6 capitals/digits
   host: Player
   hostColor: Color
@@ -53,6 +57,7 @@ export interface LiveRoom extends LobbyRoom {
 export type TournamentStatus = 'waiting' | 'playing' | 'finished' | 'cancelled'
 export type TournamentFormat = 'classic' | 'places'
 export interface TournamentSummary extends TimeControl {
+  rated?: boolean
   format: TournamentFormat
   code: string
   name: string
@@ -125,7 +130,7 @@ export interface Api {
   'GET /api/me': { user: User | null; room: Room | null; tournament?: string | null }
   'GET /api/tournaments': { tournaments: TournamentSummary[] }
   'GET /api/tournaments/:code': { tournament: Tournament }
-  'POST /api/tournaments': { tournament: Tournament } // {name, size, mode, seconds, format?: TournamentFormat}
+  'POST /api/tournaments': { tournament: Tournament } // {name, size, mode, seconds, format?: TournamentFormat, rated?: boolean}
   'POST /api/tournaments/:code/join': { tournament: Tournament }
   'POST /api/tournaments/:code/leave': { tournament: Tournament }
   'POST /api/tournaments/:code/cancel': { tournament: Tournament }
@@ -148,10 +153,14 @@ export interface Api {
   'PATCH /api/profile': { user: User } // ProfileUpdate
   'POST /api/logout': { ok: true }
   'GET /api/leaderboard': { players: Player[] } // public, top 100
+  'GET /api/friends': Friends
+  'POST /api/friends/:id': { ok: true } // {action: FriendAction}
+  'POST /api/challenges/:id': { room: Room } // ChallengeSettings
+  'POST /api/challenges/:code/decline': { ok: true }
   'GET /api/rooms': { rooms: LobbyRoom[] } // public, open rooms
   'GET /api/watch': { rooms: LiveRoom[]; more: boolean } // ?page=0, 20 per page
   'GET /api/rooms/:code/watch': { room: Room } // public matches, read only
-  'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean, mode?: Mode, seconds?: number }
+  'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean, mode?: Mode, seconds?: number, rated?: boolean }
   'GET /api/rooms/:code/preview': { room: LobbyRoom }
   'POST /api/rooms/:code/join': { room: Room }
   'GET /api/rooms/:code': { room: Room } // participants only

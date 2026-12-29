@@ -15,6 +15,7 @@ test('theme picker on a phone changes the board, logo, background and STL and re
     cyber: 'Киберпанк',
     construct: 'Конструктивизм',
     nordic: 'Скандинавский',
+    industrial: 'Индустриальная',
     bricks: 'Лего',
   })) {
     await button(page, 'Темы').click()
@@ -25,6 +26,7 @@ test('theme picker on a phone changes the board, logo, background and STL and re
     await expect(page.locator('.scenery')).toHaveClass('scenery ' + skin)
     await expect(page.locator('canvas.board-scene')).toBeVisible()
     await button(page, 'Фон и фишки').click()
+    await expect(button(page, 'В стиле темы')).toHaveAttribute('aria-pressed', 'true')
     const download = page.waitForEvent('download')
     await button(page, 'Скачать фишку в STL').click()
     expect((await download).suggestedFilename()).toContain('4vryad-' + skin + '-')
@@ -33,6 +35,19 @@ test('theme picker on a phone changes the board, logo, background and STL and re
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-skin', skin)
     await expect(page.locator('.scenery')).toHaveClass('scenery ' + skin)
+    if (skin === 'industrial') {
+      await button(page, 'Оформление').click()
+      await button(page, 'Ночь').click()
+      await button(page, 'Готово').click()
+      await page.reload()
+      await expect(page.locator('html')).toHaveAttribute('data-skin', skin)
+      await expect(page.locator('.scenery')).toHaveClass('scenery night')
+      await button(page, 'Оформление').click()
+      await expect(button(page, 'Ночь')).toHaveAttribute('aria-pressed', 'true')
+      await button(page, 'В стиле темы').click()
+      await expect(page.locator('.scenery')).toHaveClass('scenery industrial')
+      await button(page, 'Готово').click()
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
       true,
     )

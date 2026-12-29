@@ -2,12 +2,14 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { reply } from './commands.mjs'
+import { notificationStore } from './notifications.mjs'
 
 const limit = 512 * 1024
 const digest = (value) => createHash('sha256').update(value).digest()
 
-export function inbox(filename) {
+export function inbox(filename, { notifications = false } = {}) {
   const db = new DatabaseSync(filename)
+  const preferences = notifications ? notificationStore(db) : undefined
   db.exec(
     'CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY, received INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS received_idx ON seen(received)',
   )
@@ -21,6 +23,7 @@ export function inbox(filename) {
   const probe = db.prepare('SELECT 1 FROM seen LIMIT 1')
   let total = 0
   function cleanup() {
+    preferences?.cleanup()
     expire.run(Date.now() - 86400_000)
     total = size.get().total
     if (total >= 20000) {
@@ -32,6 +35,7 @@ export function inbox(filename) {
   const timer = setInterval(cleanup, 900_000)
   timer.unref()
   return {
+    notifications: preferences,
     // Commit before replying. A retry or restart cannot emit a second message.
     claim(id) {
       if (total >= 20000) cleanup()

@@ -5,12 +5,21 @@ import { afterMove, control, initialClock, remaining, type TimeControl } from '.
 import type { Color } from '../shared/game.ts'
 import type { Room, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
-import { activeTournament, lockPlayers, checkSession, ensureFree, userId, newCode } from './lobby.ts'
+import {
+  activeTournament,
+  cancelInvitations,
+  lockPlayers,
+  checkSession,
+  ensureFree,
+  userId,
+  newCode,
+} from './lobby.ts'
 import { completePairing, expireTournaments } from './tournaments.ts'
+import { enqueue, notifyResult } from './notifications.ts'
 
 type DB = Pool | PoolClient
 
-function roomCode(code: string) {
+export function roomCode(code: string) {
   const normalized = code.trim().toUpperCase()
   if (!/^[A-Z0-9]{6}$/.test(normalized))
     throw new HttpError(400, 'Код комнаты должен содержать 6 символов')
@@ -21,12 +30,13 @@ function opposite(color: Color) {
   return color === 'white' ? 'black' : 'white'
 }
 
-const publicProfile = (alias: 'h' | 'g') => `json_build_object(
+const publicProfile = (alias: 'h' | 'g' | 'i') => `json_build_object(
   'avatar', CASE WHEN ${alias}.status='active' THEN ${alias}.avatar END,
   'id', coalesce(${alias}.id::text, ''), 'name', coalesce(${alias}.name, 'Удалённый игрок'),
   'rating', coalesce(${alias}.rating, 0), 'wins', coalesce(${alias}.wins, 0),
   'draws', coalesce(${alias}.draws, 0), 'losses', coalesce(${alias}.losses, 0))`
-const lobbyColumns = `r.code, r.mode, r.seconds, r.host_color as "hostColor", r.is_private as "isPrivate",
+export const lobbyColumns = `r.code, r.mode, r.seconds, r.host_color as "hostColor", r.is_private as "isPrivate",
+  r.rated, r.invite_expires_at AS "expiresAt",
   r.created_at as "createdAt", ${publicProfile('h')} as host`
 // Finishing opens a rematch. Creating or joining any other room closes it under
 // the same player locks, so polling never has to search for competing games.
@@ -34,12 +44,14 @@ const canRematch = `r.status='finished' AND r.rematch_open AND h.status='active'
 const pendingRematch = `${canRematch} AND r.rematch_expires_at > clock_timestamp()`
 const roomQuery = `SELECT ${lobbyColumns}, r.round, r.tournament_code AS tournament, r.status, r.board, r.moves, r.clock, r.last_cell as "lastCell",
   r.winner, r.line, r.reason, r.host_delta as "hostDelta",
+  CASE WHEN r.status='waiting' AND i.status='active' THEN ${publicProfile('i')} END as invited,
   coalesce(${canRematch}, false) as "canRematch",
   CASE WHEN ${pendingRematch} THEN json_build_object(
     'id', r.rematch_id, 'by', r.rematch_by,
     'expiresAt', floor(extract(epoch FROM r.rematch_expires_at) * 1000)::bigint) END as rematch,
   CASE WHEN r.guest_id IS NOT NULL OR r.status='finished' THEN ${publicProfile('g')} END as guest
-  FROM rooms r LEFT JOIN users h ON r.host_id=h.id LEFT JOIN users g ON r.guest_id=g.id`
+  FROM rooms r LEFT JOIN users h ON r.host_id=h.id LEFT JOIN users g ON r.guest_id=g.id
+    LEFT JOIN users i ON r.invited_id=i.id`
 const participant = '(r.host_id=$1 OR r.guest_id=$1)'
 
 function position(room: Room) {
@@ -65,23 +77,33 @@ function checkRound(room: Room, round: unknown = 1) {
   if (round !== room.round) throw new HttpError(409, 'В комнате уже другая партия')
 }
 
-async function createRoom(
+export async function createRoom(
   db: PoolClient,
   id: string,
   session: string,
-  hostColor: Color,
-  isPrivate: boolean,
-  tc: TimeControl,
+  options: { hostColor: Color; isPrivate?: boolean; rated?: boolean; mode?: unknown; seconds?: unknown },
+  invited?: string,
 ) {
+  const { hostColor, rated = !invited, isPrivate = invited ? true : undefined } = options
+  if (typeof rated !== 'boolean') throw new HttpError(400, 'Выберите, играть ли на рейтинг')
   if (!['white', 'black'].includes(hostColor) || typeof isPrivate !== 'boolean') {
     throw new HttpError(400, 'Выберите цвет и тип комнаты')
   }
-  await lockPlayers(db, [id])
-  await ensureFree(db, id, session)
+  let tc: TimeControl
+  try {
+    tc = control(options.mode, options.seconds)
+  } catch (error) {
+    if (error instanceof RangeError) throw new HttpError(400, error.message)
+    throw error
+  }
+  await lockPlayers(db, invited ? [id, invited] : [id])
+  await ensureFree(db, id, session, { inviting: invited })
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = newCode()
     const result = await db.query(
-      `INSERT INTO rooms(code, host_id, host_color, is_private, board, mode, seconds, clock) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO rooms(code, host_id, host_color, is_private, board, mode, seconds, clock, rated, invited_id, invite_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+         CASE WHEN $10::uuid IS NOT NULL THEN clock_timestamp()+interval '5 minutes' END)
        ON CONFLICT DO NOTHING`,
       [
         code,
@@ -92,6 +114,8 @@ async function createRoom(
         tc.mode,
         tc.seconds,
         initialClock(tc, null),
+        rated,
+        invited ?? null,
       ],
     )
     if (result.rowCount) return readRoom(db, code)
@@ -103,13 +127,21 @@ async function joinRoom(db: PoolClient, code: string, id: string, session: strin
   const before = await readRoom(db, code)
   if (before.status !== 'waiting') throw new HttpError(409, 'Эта комната уже закрыта')
   if (before.host.id === id) throw new HttpError(409, 'Вы уже в этой комнате')
+  if (before.expiresAt && before.isPrivate && before.invited?.id !== id)
+    throw new HttpError(403, 'Это приглашение адресовано другому игроку')
   await lockPlayers(db, [before.host.id, id])
-  await ensureFree(db, id, session)
+  await ensureFree(db, id, session, { joining: code })
   const joined = await db.query(
-    "UPDATE rooms SET guest_id=$1, status='playing', clock=$3 WHERE code=$2 AND status='waiting'",
+    `UPDATE rooms SET guest_id=$1, status='playing', clock=$3, invited_id=NULL, invite_expires_at=NULL
+     WHERE code=$2 AND status='waiting' AND (invite_expires_at IS NULL
+       OR ((NOT is_private OR invited_id=$1) AND invite_expires_at > clock_timestamp()))`,
     [id, code, initialClock(before, Date.now())],
   )
-  if (!joined.rowCount) throw new HttpError(409, 'Эту комнату уже заняли')
+  if (!joined.rowCount)
+    throw new HttpError(
+      409,
+      before.expiresAt ? 'Приглашение больше недоступно' : 'Эту комнату уже заняли',
+    )
   return readRoom(db, code)
 }
 
@@ -132,7 +164,7 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
   const guest = room.guest!
   const score = winner === 'draw' ? 0.5 : winner === room.hostColor ? 1 : 0
   const expected = 1 / (1 + 10 ** ((guest.rating - room.host.rating) / 400))
-  const delta = Math.round(32 * (score - expected))
+  const delta = room.rated === false ? 0 : Math.round(32 * (score - expected))
 
   await db.query(
     `UPDATE rooms SET status='finished', finished_at=clock_timestamp(), rematch_open=(tournament_code IS NULL),
@@ -151,10 +183,18 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
     [guest, -delta, 1 - score],
   ] as const) {
     await db.query(
-      `UPDATE users SET rating=rating+$1, wins=wins+$2, draws=draws+$3, losses=losses+$4
+      `UPDATE users SET rating=rating+$1, wins=wins+$2, draws=draws+$3, losses=losses+$4, rated_wins=rated_wins+$6
                     WHERE id=$5`,
-      [points, Number(outcome === 1), Number(outcome === 0.5), Number(outcome === 0), player.id],
+      [
+        points,
+        Number(outcome === 1),
+        Number(outcome === 0.5),
+        Number(outcome === 0),
+        player.id,
+        Number(room.rated && outcome === 1),
+      ],
     )
+    await notifyResult(db, room, reason, player === room.host, outcome, points)
   }
   if (room.tournament) await completePairing(db, room, winner)
 }
@@ -176,6 +216,14 @@ async function settle(db: PoolClient, room: Room): Promise<Room> {
 }
 
 async function currentRoom(pool: Pool, room: Room): Promise<Room> {
+  if (room.status === 'waiting' && room.expiresAt && new Date(room.expiresAt).valueOf() <= Date.now()) {
+    await pool.query(
+      `UPDATE rooms SET status='cancelled', reason='cancel'
+      WHERE code=$1 AND status='waiting' AND invite_expires_at<=clock_timestamp()`,
+      [room.code],
+    )
+    return readRoom(pool, room.code)
+  }
   if (!overdue(room)) return room
   return transaction(pool, async (db) => {
     await lockPlayers(db, [room.host.id, room.guest!.id])
@@ -185,6 +233,8 @@ async function currentRoom(pool: Pool, room: Room): Promise<Room> {
 
 export async function expireRooms(pool: Pool) {
   await expireTournaments(pool)
+  await pool.query(`UPDATE rooms SET status='cancelled', reason='cancel'
+    WHERE status='waiting' AND invite_expires_at<=now()`)
   const { rows } = await pool.query<{ code: string }>(
     `
     SELECT code FROM rooms WHERE status='playing' AND mode <> 'classic'
@@ -257,6 +307,7 @@ async function leave(db: PoolClient, code: string, id: string, expectedStatus: u
 }
 
 async function nextRound(db: PoolClient, room: Room) {
+  await cancelInvitations(db, [room.host.id, room.guest!.id])
   const fields = `code, round, host_color, board, moves, move_log, last_cell, clock, winner, line,
                   reason, host_delta, created_at, finished_at`
   await db.query(`INSERT INTO room_rounds(${fields}) SELECT ${fields} FROM rooms WHERE code=$1`, [
@@ -301,11 +352,23 @@ async function rematch(
 
   if (action === 'offer') {
     if (room.rematch) throw new HttpError(409, 'Реванш уже предложен')
-    await db.query(
+    const offer = await db.query(
       `UPDATE rooms SET rematch_id=gen_random_uuid(), rematch_by=$2,
-       rematch_expires_at=clock_timestamp()+interval '2 minutes' WHERE code=$1`,
+       rematch_expires_at=clock_timestamp()+interval '2 minutes' WHERE code=$1 RETURNING rematch_id`,
       [code, id],
     )
+    const [sender, recipient] = room.host.id === id ? [room.host, room.guest!] : [room.guest!, room.host]
+    await enqueue(db, recipient.id, id, {
+      kind: 'challenge',
+      code,
+      offer: offer.rows[0].rematch_id,
+      text:
+        sender.name +
+        ' предлагает реванш. Предложение действует 2 минуты с момента отправки.\n' +
+        (room.rated ? 'На рейтинг' : 'Без рейтинга'),
+      button: 'Открыть партию',
+      query: {},
+    })
   } else {
     // A replacement offer can be from the same player in the same round.
     if (!room.rematch || offerId !== room.rematch.id)
@@ -342,7 +405,7 @@ export function registerRooms(app: Express, pool: Pool) {
     const {
       rows: [entry],
     } = await pool.query<Room>(
-      `${roomQuery} WHERE ${participant} AND (
+      `${roomQuery} WHERE ${participant} AND (r.invite_expires_at IS NULL OR r.invite_expires_at>now()) AND (
          r.status IN ('waiting','playing') OR (${pendingRematch})
          OR r.code=(SELECT code FROM unseen_timeout WHERE user_id=$1))
        LIMIT 1`,
@@ -375,6 +438,7 @@ export function registerRooms(app: Express, pool: Pool) {
   app.get('/api/rooms', async (_, res) => {
     const { rows: rooms } = await pool.query(`SELECT ${lobbyColumns} FROM rooms r
       JOIN users h ON r.host_id=h.id WHERE r.status='waiting' AND NOT r.is_private
+      AND (r.invite_expires_at IS NULL OR r.invite_expires_at>now())
       AND r.created_at > now() - interval '1 hour' ORDER BY r.created_at DESC LIMIT 100`)
     res.json({ rooms })
   })
@@ -412,18 +476,8 @@ export function registerRooms(app: Express, pool: Pool) {
 
   app.post('/api/rooms', async (req, res) => {
     const id = userId(res)
-    const { hostColor, isPrivate } = req.body
-    let tc: TimeControl
-    try {
-      tc = control(req.body.mode, req.body.seconds)
-    } catch (error) {
-      if (error instanceof RangeError) throw new HttpError(400, error.message)
-      throw error
-    }
     res.json({
-      room: await transaction(pool, (db) =>
-        createRoom(db, id, res.locals.sessionKey, hostColor, isPrivate, tc),
-      ),
+      room: await transaction(pool, (db) => createRoom(db, id, res.locals.sessionKey, req.body)),
     })
   })
 
@@ -433,8 +487,9 @@ export function registerRooms(app: Express, pool: Pool) {
       rows: [room],
     } = await pool.query(
       `SELECT ${lobbyColumns} FROM rooms r
-      JOIN users h ON h.id=r.host_id WHERE r.code=$1 AND r.status='waiting'`,
-      [code],
+      JOIN users h ON h.id=r.host_id WHERE r.code=$1 AND r.status='waiting'
+      AND (r.invite_expires_at IS NULL OR ((NOT r.is_private OR r.invited_id=$2) AND r.invite_expires_at>now()))`,
+      [code, res.locals.user?.id ?? null],
     )
     if (!room) throw new HttpError(404, 'Комната не найдена или уже занята')
     res.json({ room })

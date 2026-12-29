@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { User } from '../shared/api'
+import { request } from './api'
 import { emptyBoard, play, turn, type Board, type Color, type Result } from '../shared/game'
 import { chooseMove } from '../shared/ai'
 import {
@@ -36,6 +38,7 @@ export type LocalGame = Result &
     level: Level
     clock: Clock
     reason: 'timeout' | 'line' | 'draw' | null
+    practice?: { id: string; owner: string }
   }
 
 function start(color: Color, level: Level, rules: TimeControl): LocalGame {
@@ -80,7 +83,7 @@ function add(game: LocalGame, cell: number, now: number): LocalGame {
 
 function recover() {
   try {
-    const { moves, color, level, mode, seconds, clock } = JSON.parse(
+    const { moves, color, level, mode, seconds, clock, practice } = JSON.parse(
       sessionStorage.getItem('game') || 'null',
     )
     if (!['black', 'white'].includes(color) || ![1, 2, 3].includes(level) || !Array.isArray(moves))
@@ -95,6 +98,8 @@ function recover() {
       },
       start(color, level, control()),
     )
+    if (typeof practice?.id === 'string' && typeof practice.owner === 'string')
+      rebuilt.practice = { id: practice.id, owner: practice.owner }
     if (rules.mode === 'classic') return rebuilt
     if (
       ![clock.white, clock.black].every(
@@ -109,8 +114,25 @@ function recover() {
     return null
   }
 }
-export function useLocal() {
+export function useLocal(user?: User | null) {
   const [local, setLocal] = useState<LocalGame | null>(recover)
+  const owner = user?.telegram ? user.id : undefined
+  // Only a transition to a result sends a notice. Opening an old save or signing
+  // in on the result screen cannot retroactively claim a game.
+  const wasOver = useRef(!!local?.winner)
+  useEffect(() => {
+    const finished = !wasOver.current && !!local?.winner
+    wasOver.current = !!local?.winner
+    if (!finished || !owner || local.practice?.owner !== owner) return
+    const result = local.winner === 'draw' ? 'draw' : local.winner === local.color ? 'win' : 'loss'
+    void request('/api/players/' + owner + '/practice', {
+      id: local.practice.id,
+      result,
+      level: local.level,
+    }).catch(() => {
+      // A missing network connection must not interrupt local play.
+    })
+  }, [local, owner])
   useEffect(() => {
     if (!local || local.winner || local.mode === 'classic') return
     const side = turn(local.board)
@@ -169,8 +191,12 @@ export function useLocal() {
   }, [local])
   return {
     local,
-    begin: (color: Choice, level: Level, mode: Mode = 'classic', seconds?: number) =>
-      setLocal(start(pick(color), level, control(mode, seconds))),
+    begin: (color: Choice, level: Level, mode: Mode = 'classic', seconds?: number) => {
+      const game = start(pick(color), level, control(mode, seconds))
+      const id = owner && globalThis.crypto?.randomUUID?.()
+      if (owner && id) game.practice = { id, owner }
+      setLocal(game)
+    },
     end: () => setLocal(null),
     move: (cell: number) => {
       const now = Date.now()

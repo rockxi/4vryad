@@ -1,7 +1,8 @@
 import { Parts, box, outline, type Path } from './parts.ts'
+import { industrialBoard, industrialPiece } from './industrial.ts'
 
 type Classic = 'classic' | 'clean'
-type Special = 'cyber' | 'construct' | 'nordic' | 'bricks'
+type Special = 'cyber' | 'construct' | 'nordic' | 'bricks' | 'industrial'
 export type Skin = Classic | Special
 export const isClassic = (skin: Skin): skin is Classic => skin === 'classic' || skin === 'clean'
 type BoardStyle = {
@@ -38,6 +39,7 @@ function peg(p: Parts, x: number, z: number, r: number, y: number, hue: number) 
 }
 
 export const boardStyles: Record<Special, BoardStyle> = {
+  industrial: industrialBoard,
   cyber: {
     palette: cyberColors,
     body(p) {
@@ -286,6 +288,7 @@ export const boardStyles: Record<Special, BoardStyle> = {
 }
 
 export const pieceStyles: Record<Special, Piece> = {
+  industrial: industrialPiece,
   cyber(p, shape, white, r, b) {
     const c = white ? 0xf3faff : 0x191931,
       dark = white ? 0x9aa5c9 : 0x080819,

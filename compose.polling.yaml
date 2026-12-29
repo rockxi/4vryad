@@ -4,6 +4,7 @@ services:
   app:
     environment:
       TG_AVATAR_SOCKET: /run/fouravatar/telegram.sock
+      TG_NOTIFICATIONS_SOCKET: /run/fouravatar/notify.sock
     volumes:
       - telegram_socket:/run/fouravatar:ro
   bot:
@@ -18,6 +19,7 @@ services:
       NODE_USE_ENV_PROXY: "1"
       HTTPS_PROXY: ${TG_API_PROXY:?set TG_API_PROXY}
       TG_AVATAR_SOCKET: /run/fouravatar/telegram.sock
+      TG_NOTIFICATIONS_SOCKET: /run/fouravatar/notify.sock
     healthcheck:
       start_period: 50s
       interval: 15s

@@ -91,3 +91,33 @@
   border-radius: 12%;
   border-width: 2cqmin;
 }
+.flat-board[data-board='industrial'] > div {
+  border-radius: 5%;
+  background:
+    repeating-linear-gradient(4deg, #fff1 0, transparent 0.3cqmin),
+    linear-gradient(120deg, #3f4952, #727b83 65%, #363c42);
+  box-shadow:
+    inset 0 0 0 0.5cqmin #a5b0ba,
+    0 0.7cqmin #252a31,
+    0 1.1cqmin #ff721f,
+    0 1.9cqmin #363d46;
+}
+.flat-board[data-board='industrial'] button {
+  background: #606a73;
+  box-shadow:
+    inset 0 0.6cqmin 1cqmin #0008,
+    0 0 0 0.35cqmin #151b22,
+    0 0 0 0.55cqmin #b2bcc7;
+}
+.flat-board[data-board='industrial'] button:enabled:hover {
+  background: #727b83;
+}
+.flat-board[data-board='industrial'] button span.white {
+  background:
+    repeating-radial-gradient(#1f232716 0, transparent 0.42cqmin),
+    conic-gradient(from 10deg, #fafbfc, #adb6bf, #fff, #bac4ce, #fafbfc, #adb6bf, #fff, #bac4ce, #fafbfc);
+}
+.flat-board[data-board='industrial'] button span.black {
+  border-color: #767f88;
+  background: linear-gradient(120deg, #2d3236, #0b0c10);
+}

@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit'
 import type { Pool } from 'pg'
 import { findMentions, mentionCandidates, type ChatPlayer, type Mention } from '../shared/chat.ts'
 import { HttpError, transaction } from './db.ts'
+import { enqueue } from './notifications.ts'
 
 const routes = ['/api/chat', '/api/rooms/:code/chat']
 const cutoff = "now() - interval '30 days'"
@@ -164,6 +165,17 @@ export function registerChat(app: Express, pool: Pool) {
            SELECT $1, id, name, ord FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY AS t(id, name, ord)`,
           [saved.id, mentions.map((m) => m.id), mentions.map((m) => m.name)],
         )
+        for (const target of mentions) {
+          await enqueue(db, target.id, author.id, {
+            kind: 'mention',
+            text:
+              author.name +
+              ' упоминает вас в общем чате.\n\n' +
+              ([...text].length > 220 ? [...text].slice(0, 220).join('') + '…' : text),
+            button: 'Открыть общий чат',
+            query: { chat: 'global' },
+          })
+        }
       }
       return { ...saved, text, author, mentions }
     })

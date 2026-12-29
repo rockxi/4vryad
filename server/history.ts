@@ -22,7 +22,7 @@ const playerColumns = 'id, name, rating, wins, draws, losses, avatar'
 // archived rounds share the parent room's ownership and visibility. Apply
 // both checks before counting, paginating or returning a specific position.
 function visibleGames(position: boolean) {
-  return `SELECT r.code, r.mode, r.seconds, r.is_private, r.tournament_code,
+  return `SELECT r.code, r.mode, r.seconds, r.rated, r.is_private, r.tournament_code,
       CASE WHEN r.host_id=$1 THEN r.guest_id ELSE r.host_id END AS opponent_id,
       CASE WHEN r.host_id=$1 THEN g.host_color
            WHEN g.host_color='white' THEN 'black' ELSE 'white' END AS color,
@@ -43,7 +43,7 @@ function visibleGames(position: boolean) {
       ${position ? 'AND r.code=$3 AND g.round=$4' : ''}`
 }
 
-const gameColumns = `g.code, g.round, g.mode, g.seconds, g.is_private AS "isPrivate", g.color,
+const gameColumns = `g.code, g.round, g.mode, g.seconds, g.rated, g.is_private AS "isPrivate", g.color,
   g.moves, g.winner, g.reason, g.delta, g.created_at AS "createdAt", g.finished_at AS "finishedAt",
   CASE WHEN g.winner='draw' THEN 'draw' WHEN g.winner=g.color THEN 'win' ELSE 'loss' END AS result,
   json_build_object('id', CASE WHEN o.status='active' THEN o.id END,
@@ -60,8 +60,8 @@ const history = `
     SELECT ${playerColumns}, p.created_at AS "createdAt",
       (SELECT (1 + count(*))::int FROM users u
        WHERE u.status='active' AND (NOT u.admin OR u.wins+u.losses+u.draws>0)
-         AND ((u.rating,u.wins) > (p.rating,p.wins)
-           OR ((u.rating,u.wins) = (p.rating,p.wins) AND u.created_at < p.created_at))) AS rank
+         AND ((u.rating,u.rated_wins) > (p.rating,p.rated_wins)
+           OR ((u.rating,u.rated_wins) = (p.rating,p.rated_wins) AND u.created_at < p.created_at))) AS rank
     FROM users p WHERE p.id=$1 AND p.status='active'
   ), games AS (${visibleGames(false)}),
   game_page AS (
@@ -69,7 +69,7 @@ const history = `
     ORDER BY coalesce(g.finished_at,g.created_at) DESC, g.code, g.round DESC
     LIMIT ${historyPageSize} OFFSET $3
   ), entries AS (
-    SELECT t.code, t.name, t.size, t.mode, t.seconds, t.format,
+    SELECT t.code, t.name, t.size, t.mode, t.seconds, t.format, t.rated,
       CASE WHEN ${expiredSignup} THEN 'cancelled' ELSE t.status END AS status,
       t.created_at AS "createdAt", t.finished_at AS "finishedAt",
       coalesce(t.owner_id=$1,false) AS organizer, e.eliminated AS out, e.place

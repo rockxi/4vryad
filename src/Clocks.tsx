@@ -13,6 +13,20 @@ type ClockProps = {
   serverOffsetMs?: number
 }
 
+export function OfferClock({ expiresAt, offset = 0 }: { expiresAt: number; offset?: number }) {
+  const [, update] = useState(0)
+  useEffect(() => {
+    const tick = window.setInterval(() => update((v) => v + 1), 1000)
+    return () => clearInterval(tick)
+  }, [])
+  const left = Math.max(0, Math.ceil((expiresAt - Date.now() - offset) / 1000))
+  return (
+    <span role="timer" aria-label="Время на ответ">
+      {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+    </span>
+  )
+}
+
 function pad(n: number) {
   return String(n).padStart(2, '0')
 }

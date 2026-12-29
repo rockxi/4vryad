@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { LinkPreview, Player, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
-import { activeTournament, invalidateRematches } from './lobby.ts'
+import { activeTournament, cancelInvitations, invalidateRematches } from './lobby.ts'
 
 type Account = Player & {
   email: string | null
@@ -159,6 +159,19 @@ export async function previewLink(
 }
 
 async function moveHistory(db: PoolClient, from: string, to: string) {
+  // Keep established friends from either profile. For overlapping pending
+  // requests keep the selected profile's direction, never imply consent.
+  await cancelInvitations(db, [from, to])
+  await db.query(
+    `INSERT INTO friendships(sender_id,recipient_id,accepted,updated_at)
+       SELECT CASE WHEN sender_id=$1 THEN $2::uuid ELSE sender_id END,
+              CASE WHEN recipient_id=$1 THEN $2::uuid ELSE recipient_id END, accepted, updated_at
+       FROM friendships WHERE (sender_id=$1 OR recipient_id=$1) AND sender_id<>$2 AND recipient_id<>$2
+     ON CONFLICT (least(sender_id,recipient_id), greatest(sender_id,recipient_id))
+     DO UPDATE SET accepted=true, updated_at=excluded.updated_at
+       WHERE excluded.accepted AND NOT friendships.accepted`,
+    [from, to],
+  )
   // If these two accounts once played each other, leave the retained seat
   // intact. The removed seat becomes NULL, as with a normal account deletion.
   await db.query(

@@ -14,6 +14,8 @@ import './telegram.css'
 
 const hash = new URLSearchParams(location.hash.slice(1))
 const params = new URLSearchParams(location.search)
+export const openRequests = params.get('friends') === 'requests'
+export const openMentions = params.get('chat') === 'global'
 const version = hash.get('tgWebAppVersion') || '6.0'
 const native = window as Window & {
   Telegram?: { WebApp?: { initData?: string } }
@@ -47,6 +49,8 @@ export async function signInTelegram() {
 export function cleanLaunch() {
   const url = new URL(location.href)
   url.searchParams.delete('room')
+  if (openRequests) url.searchParams.delete('friends')
+  if (openMentions) url.searchParams.delete('chat')
   if (miniApp) url.searchParams.set('tg', '1')
   if (hash.has('tgWebAppData') || hash.has('tgWebAppVersion')) url.hash = ''
   if (url.href !== location.href) history.replaceState(null, '', url.pathname + url.search + url.hash)

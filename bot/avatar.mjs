@@ -69,11 +69,23 @@ export async function fetchAvatar(token, telegramId) {
   }
 }
 
-// A private socket lets the app request a photo through the bot's proxy
+// Private sockets let the app use the bot for photos and notifications
 // without sharing the host network, proxy credentials or a listening port.
-export async function listenForAvatars(socketPath, token) {
+export async function listenPrivate(socketPath, server) {
   if (!isAbsolute(socketPath)) throw Error()
   if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket()) unlinkSync(socketPath)
+  server.listen(socketPath)
+  await once(server, 'listening')
+  try {
+    chmodSync(socketPath, 0o600)
+    return server
+  } catch (error) {
+    server.close()
+    throw error
+  }
+}
+
+export async function listenForAvatars(socketPath, token) {
   const server = createServer(async (req, res) => {
     const id = /^\/avatar\/(\d+)$/.exec(req.url)?.[1]
     if (req.method !== 'GET' || !validTelegramId(id)) {
@@ -88,13 +100,5 @@ export async function listenForAvatars(socketPath, token) {
       res.writeHead(502).end()
     }
   })
-  server.listen(socketPath)
-  await once(server, 'listening')
-  try {
-    chmodSync(socketPath, 0o600)
-    return server
-  } catch (error) {
-    server.close()
-    throw error
-  }
+  return listenPrivate(socketPath, server)
 }

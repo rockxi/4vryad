@@ -1,8 +1,10 @@
 import { writeFileSync, rmSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { resolve } from 'node:path'
 import { inbox } from './index.mjs'
 import { reply } from './commands.mjs'
 import { listenForAvatars } from './avatar.mjs'
+import { handleNotificationCallback, listenForNotifications } from './notifications.mjs'
 
 const health = '/var/lib/fourbot/last-ok'
 
@@ -18,18 +20,22 @@ export async function poll({ call, appURL, store, signal, onSuccess, sleep, log 
         offset,
         timeout: 25,
         limit: 20,
-        allowed_updates: ['message'],
+        allowed_updates: store.notifications ? ['message', 'callback_query'] : ['message'],
       })
       if (!Array.isArray(batch)) throw Error('Некорректный ответ')
       for (const update of batch) {
         if (signal.aborted) return
         const id = update.update_id
         if (!Number.isSafeInteger(id) || id < offset) continue
-        const result = reply(update.message, url)
-        if (result && !store.seen(id)) {
-          const { method, ...payload } = result
+        const callback = store.notifications && update.callback_query
+        const result = !callback && reply(update.message, url, store.notifications)
+        if ((callback || result) && !store.seen(id)) {
           try {
-            await call(method, payload)
+            if (callback) await handleNotificationCallback(callback, store.notifications, call)
+            else {
+              const { method, ...payload } = result
+              await call(method, payload)
+            }
           } catch (error) {
             if (![400, 403].includes(error.code)) throw error
             // Telegram has permanently rejected this message. Do not block the queue.
@@ -61,7 +67,10 @@ async function main() {
   const shutdown = new AbortController()
   const { signal } = shutdown
   for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => shutdown.abort())
-  const store = inbox('/var/lib/fourbot/events.sqlite')
+  const socket = process.env.TG_AVATAR_SOCKET
+  const notificationSocket = process.env.TG_NOTIFICATIONS_SOCKET
+  if (socket && notificationSocket && resolve(socket) === resolve(notificationSocket)) throw Error()
+  const store = inbox('/var/lib/fourbot/events.sqlite', { notifications: !!notificationSocket })
   rmSync(health, { force: true })
   async function call(method, payload) {
     const res = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
@@ -75,10 +84,15 @@ async function main() {
     if (res.ok && data.ok) return data.result
     throw Object.assign(new Error(), { code: data.error_code, retryAfter: data.parameters?.retry_after })
   }
-  const socket = process.env.TG_AVATAR_SOCKET
-  let avatars
+  let avatars, notifications
   try {
     if (socket) avatars = await listenForAvatars(socket, token)
+    if (notificationSocket)
+      notifications = await listenForNotifications(notificationSocket, {
+        call,
+        appURL: process.env.MINI_APP_URL,
+        store: store.notifications,
+      })
     await poll({
       call,
       signal,
@@ -92,6 +106,8 @@ async function main() {
       log: (message) => console.warn(message),
     })
   } finally {
+    notifications?.close()
+    notifications?.closeAllConnections()
     avatars?.close()
     avatars?.closeAllConnections()
     store.close()

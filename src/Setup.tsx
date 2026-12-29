@@ -21,6 +21,9 @@ import type { TimeControl } from '../shared/clock'
 import { ModeButton, modeText } from './Modes'
 import { request } from './api'
 import { miniApp } from './telegram'
+import { RatingChoice, ratingText } from './RatingChoice'
+import { Avatar } from './Avatar'
+import { OfferClock } from './Clocks'
 
 export function Chip({ color }: { color: Choice }) {
   return color === 'random' ? (
@@ -41,6 +44,8 @@ type SetupProps = {
   setChoice: (v: Choice) => void
   privateRoom: boolean
   setPrivate: (v: boolean) => void
+  rated: boolean
+  setRated: (value: boolean) => void
   start: () => void
   openRooms: () => void
   openWatch: () => void
@@ -110,6 +115,7 @@ export function Setup(p: SetupProps) {
               По коду
             </button>
           </div>
+          <RatingChoice rated={p.rated} setRated={p.setRated} />
         </div>
       )}
       <div className="field">
@@ -235,7 +241,7 @@ export function RoomFinder({
           <div className="preview-room" role="status">
             {preview?.code === code ? (
               <>
-                <b>{preview.host.name}</b> · {modeText(preview)}
+                <b>{preview.host.name}</b> · {modeText(preview)} · {ratingText(preview.rated)}
               </>
             ) : (
               previewError || 'Ищем комнату…'
@@ -257,17 +263,28 @@ export function RoomFinder({
             <span>
               {r.host.name}
               <small>{modeText(r)}</small>
+              <small>{ratingText(r.rated)}</small>
             </span>
             <small>{r.host.rating} Elo</small>
             <ArrowRightIcon weight="bold" />
           </button>
         ))
       )}
-      <p className="muted">Все онлайн-партии влияют на рейтинг Elo.</p>
+      <p className="muted">В партиях без рейтинга результат сохраняется в истории, а Elo не меняется.</p>
     </div>
   )
 }
-export function Waiting({ room, leave, busy }: { room: Room; leave: () => void; busy: boolean }) {
+export function Waiting({
+  room,
+  leave,
+  busy,
+  serverOffsetMs,
+}: {
+  room: Room
+  leave: () => void
+  busy: boolean
+  serverOffsetMs?: number
+}) {
   const [copied, setCopied] = useState('')
   async function copy(type: 'url' | 'code') {
     try {
@@ -282,27 +299,73 @@ export function Waiting({ room, leave, busy }: { room: Room; leave: () => void; 
     }
     setTimeout(() => setCopied(''), 2400)
   }
+  const invited = room.invited
+  const canShare = !invited || !room.isPrivate
   return (
-    <section className="panel waiting stack">
-      <h1>Ждём соперника</h1>
-      <strong className="waiting-mode">{modeText(room)}</strong>
+    <section className={'panel waiting stack' + (invited ? ' waiting-challenge' : '')}>
+      <h1>{invited ? 'Вызов отправлен' : 'Ждём соперника'}</h1>
+      {invited && (
+        <div className="waiting-rival">
+          <Avatar player={invited} className="list-avatar" />
+          <div>
+            <bdi>{invited.name}</bdi>
+            <small>{invited.rating} Elo</small>
+          </div>
+          {room.expiresAt && (
+            <div className="waiting-deadline">
+              <small>На ответ</small>
+              <OfferClock expiresAt={Date.parse(room.expiresAt)} offset={serverOffsetMs} />
+            </div>
+          )}
+        </div>
+      )}
+      <strong className="waiting-mode">
+        {modeText(room)} <span>{ratingText(room.rated)}</span>
+      </strong>
       <p className="muted">
-        {room.isPrivate
-          ? 'Войти можно по ссылке или коду.'
-          : 'За открытой партией могут наблюдать гости.'}{' '}
-        Игра начнётся, когда подключится второй игрок.
+        {invited ? (
+          room.isPrivate ? (
+            'Закрытая комната. Сыграть может только приглашённый игрок.'
+          ) : (
+            'Открытая комната. Место может занять любой игрок.'
+          )
+        ) : (
+          <>
+            {room.isPrivate
+              ? 'Войти можно по ссылке или коду.'
+              : 'За открытой партией могут наблюдать гости.'}{' '}
+            Игра начнётся, когда подключится второй игрок.
+          </>
+        )}
       </p>
-      <button className="code" onClick={() => copy('code')} aria-label={'Скопировать код ' + room.code}>
-        <b>{room.code}</b>
-        {copied === 'code' ? <CheckIcon weight="bold" /> : <CopyIcon weight="bold" />}
-      </button>
-      <button className="primary" onClick={() => copy('url')}>
-        <LinkIcon weight="bold" />
-        {copied === 'url' ? 'Ссылка скопирована' : 'Скопировать ссылку'}
-      </button>
-      {copied === 'failed' && <p className="error">Буфер обмена недоступен. Передайте код вручную.</p>}
-      <button className="plain" onClick={leave} disabled={busy}>
-        Закрыть комнату
+      {canShare && (
+        <>
+          <div className="stack waiting-share">
+            <button
+              className="code"
+              onClick={() => copy('code')}
+              aria-label={'Скопировать код ' + room.code}
+            >
+              <b>{room.code}</b>
+              {copied === 'code' ? <CheckIcon weight="bold" /> : <CopyIcon weight="bold" />}
+            </button>
+            <button
+              className="primary"
+              onClick={() => copy('url')}
+              aria-label={copied === 'url' ? 'Ссылка скопирована' : 'Скопировать ссылку'}
+              title="Скопировать ссылку"
+            >
+              {copied === 'url' ? <CheckIcon weight="bold" /> : <LinkIcon weight="bold" />}
+              {!invited && (copied === 'url' ? 'Ссылка скопирована' : 'Скопировать ссылку')}
+            </button>
+          </div>
+          {copied === 'failed' && (
+            <p className="error">Буфер обмена недоступен. Передайте код вручную.</p>
+          )}
+        </>
+      )}
+      <button className={invited ? 'secondary' : 'plain'} onClick={leave} disabled={busy}>
+        {invited ? 'Отозвать вызов' : 'Закрыть комнату'}
       </button>
     </section>
   )

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { Player } from '../shared/api'
 import {
   ArrowCounterClockwiseIcon,
   CaretLeftIcon,
@@ -37,6 +38,7 @@ import { flip } from './game'
 import './player-panel.css'
 
 type Props = {
+  actions?: (player: Player) => ReactNode
   profile: PlayerPage
   update: (next: Partial<PlayerPage>) => void
   viewerId?: string
@@ -67,8 +69,8 @@ function cause(game: GameSummary) {
       return 'Партия завершена'
   }
 }
-function delta(n: number) {
-  return (n > 0 ? '+' : '') + n
+function ratingResult({ rated, delta }: GameSummary) {
+  return rated === false ? 'Без рейтинга' : (delta > 0 ? '+' : '') + delta + ' Elo'
 }
 
 function useArchive<T>(path: string) {
@@ -157,7 +159,15 @@ function Share({ id, game, notify }: { id: string; game?: GameSummary; notify: P
   )
 }
 
-function Card({ player: p, notify }: { player: PlayerHistory['player']; notify: Props['notify'] }) {
+function Card({
+  player: p,
+  notify,
+  actions,
+}: {
+  player: PlayerHistory['player']
+  notify: Props['notify']
+  actions: Props['actions']
+}) {
   const total = p.wins + p.losses + p.draws
   const parts = [
     ['Победы', p.wins],
@@ -200,6 +210,7 @@ function Card({ player: p, notify }: { player: PlayerHistory['player']; notify: 
           ))}
         </div>
       </div>
+      {actions?.(p)}
       <Share id={p.id} notify={notify} />
     </section>
   )
@@ -217,6 +228,7 @@ function GameRow({ game: g, select }: { game: GameSummary; select: () => void })
         g.opponent.name +
         ', ' +
         results[g.result] +
+        (g.rated === false ? ', Без рейтинга' : '') +
         ', ' +
         when(g.finishedAt || g.createdAt)
       }
@@ -243,7 +255,7 @@ function GameRow({ game: g, select }: { game: GameSummary; select: () => void })
       </span>
       <span className="archive-score">
         <b>{results[g.result]}</b>
-        <small>{delta(g.delta)} Elo</small>
+        <small>{ratingResult(g)}</small>
       </span>
       <CaretRightIcon weight="bold" />
     </button>
@@ -281,6 +293,7 @@ function CupRow({ t, browse }: { t: TournamentHistory; browse: Props['browse'] }
         <small>
           {t.format === 'places' ? 'За все места' : 'На выбывание'}
           {t.organizer ? ' · Организатор' : ''}
+          {t.rated === false && ' · Без рейтинга'}
         </small>
       </span>
       <span className="archive-score">
@@ -291,7 +304,7 @@ function CupRow({ t, browse }: { t: TournamentHistory; browse: Props['browse'] }
   )
 }
 
-function Archive({ profile, viewerId, update, browse, notify }: Props) {
+function Archive({ profile, viewerId, update, browse, notify, actions }: Props) {
   const { id, tab, page } = profile
   const path = '/api/players/' + id + '?' + tab + '=' + page
   const { data, pending } = useArchive<PlayerHistory>(path)
@@ -308,7 +321,7 @@ function Archive({ profile, viewerId, update, browse, notify }: Props) {
   const pages = Math.ceil(total / historyPageSize)
   return (
     <div className="archive-layout">
-      <Card player={data.player} notify={notify} />
+      <Card player={data.player} notify={notify} actions={actions} />
       <section className="archive">
         <div className="segments archive-tabs" role="group" aria-label="История игрока">
           <button
@@ -439,7 +452,7 @@ function Replay({ data: { player, game: g }, model, skin, notify }: Props & { da
       <div className="replay-info">
         <div className="replay-result">
           <b>
-            {results[g.result]} · {delta(g.delta)} Elo
+            {results[g.result]} · {ratingResult(g)}
           </b>
           <small>{when(g.finishedAt || g.createdAt)}</small>
         </div>

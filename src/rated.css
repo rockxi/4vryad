@@ -1,0 +1,219 @@
+.rating-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  border-radius: var(--radius, 15px);
+  padding: 4px;
+  background: var(--pale);
+  container-type: inline-size;
+}
+.rating-choice button {
+  gap: 6px;
+  min-height: 38px;
+  border-radius: var(--radius, 12px);
+  font-size: clamp(13px, 5.15cqi, 16px);
+  color: var(--muted);
+  font-weight: 800;
+}
+.rating-choice button[aria-pressed='true'] {
+  color: var(--blue);
+  background: var(--paper, white);
+  box-shadow: 0 1px 5px #24497620;
+}
+.rating-choice svg {
+  font-size: 1.22em;
+}
+@container (width < 251px) {
+  .rating-choice button {
+    font-size: 12px;
+    gap: 4px;
+  }
+}
+@container (width < 216px) {
+  .rating-choice svg {
+    display: none;
+  }
+}
+.waiting-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 10px;
+}
+.waiting-mode span {
+  font-size: 14px;
+  color: var(--blue);
+  white-space: nowrap;
+}
+.waiting-challenge .waiting-share {
+  grid-template-columns: minmax(0, 1fr) 50px;
+  gap: 10px;
+}
+.waiting-challenge .code {
+  font-size: 21px;
+  padding: 8px;
+}
+.waiting-challenge .primary {
+  padding-inline: 0;
+}
+.waiting-rival {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  font-weight: 900;
+  font-size: 17px;
+}
+.waiting-rival .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 20px;
+}
+.waiting-rival bdi {
+  overflow-wrap: anywhere;
+}
+.waiting-rival small {
+  display: block;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.waiting-deadline {
+  text-align: right;
+}
+.waiting-challenge [role='timer'] {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 900;
+  color: var(--blue);
+}
+.unrated-label {
+  display: inline-block;
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 820;
+  margin-top: 6px;
+}
+.clock-mode:has(+ .unrated-label) {
+  margin-right: 8px;
+}
+.status[data-unrated='true'] {
+  flex-wrap: wrap;
+}
+@media (max-height: 810px), (max-width: 900px) {
+  .rating-choice button {
+    min-height: 35px;
+  }
+  .setup:has(.rating-choice) .field {
+    gap: 7px;
+  }
+}
+@media (min-width: 901px) and (max-height: 745px) {
+  .app .setup:has(.rating-choice) {
+    gap: 12px;
+  }
+}
+@media (max-height: 675px), (max-width: 609px) {
+  .setup:has(.rating-choice) .rating-choice button {
+    min-height: 32px;
+  }
+  .setup:has(.rating-choice) .field {
+    gap: 6px;
+  }
+  .unrated-label {
+    font-size: 13px;
+  }
+  .status[data-unrated='true'] small {
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 609px), (max-width: 680px) and (max-aspect-ratio: 4/5) {
+  .app:not(.expanded) main:has(.setup .rating-choice) .stage {
+    max-height: clamp(
+      145px,
+      calc(100dvh - 665px - var(--mini-top, 0px) - var(--mini-bottom, 0px)),
+      370px
+    );
+  }
+  .app:not(.expanded) main:has(.waiting) .stage {
+    max-height: max(155px, calc(100dvh - 585px - var(--mini-top, 0px) - var(--mini-bottom, 0px)));
+  }
+  .app:not(.expanded) main:has(.match .unrated-label) .stage {
+    max-height: max(154px, calc(100dvh - 418px - var(--mini-top, 0px) - var(--mini-bottom, 0px)));
+  }
+}
+@media (max-width: 609px) and (max-height: 746px) {
+  .app:not(.expanded) main:has(.setup .rating-choice) .stage {
+    max-height: max(135px, calc(100dvh - 600px - var(--mini-top, 0px) - var(--mini-bottom, 0px)));
+  }
+}
+@media (max-width: 609px) and (max-height: 675px) {
+  .app:not(.expanded) main:has(.setup .rating-choice, .waiting) {
+    flex-direction: column;
+    gap: 16px;
+  }
+  .app:not(.expanded) main:has(.match .unrated-label) {
+    gap: 14px;
+  }
+  .app .match:has(.unrated-label) {
+    padding-block: 10px;
+    gap: 8px;
+  }
+}
+@media (min-width: 610px) and (orientation: landscape) and (max-height: 460px) {
+  .app .setup:has(.rating-choice),
+  .app .waiting,
+  .app .match.finished:has([data-unrated='true']) {
+    gap: 5px;
+    padding-block: 8px;
+  }
+  .app .setup:has(.rating-choice) .field {
+    gap: 4px;
+  }
+  .app .setup:has(.rating-choice) :is(.rating-choice, .segments) {
+    padding-block: 2px;
+  }
+  .app .setup:has(.rating-choice) .privacy button,
+  .app .setup:has(.rating-choice) .start {
+    height: 36px;
+  }
+  .app .setup:has(.rating-choice) .colors button {
+    height: 42px;
+  }
+  .app .setup:has(.rating-choice) .roomsButton {
+    min-height: 30px;
+    margin-top: 0;
+  }
+  .app .match.finished:has([data-unrated='true']) .rematch-actions {
+    grid-template-columns: 1.4fr 1fr;
+    gap: 7px;
+  }
+  .app .match.finished:has([data-unrated='true']) .rematch-actions button {
+    padding: 4px;
+    font-size: 14px;
+    line-height: 1.14;
+  }
+  .waiting h1 {
+    font-size: 21px;
+  }
+  .waiting .muted,
+  .waiting .waiting-mode {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .waiting .waiting-mode {
+    padding: 6px;
+  }
+  .waiting-rival {
+    gap: 6px;
+    font-size: 15px;
+  }
+  .waiting .waiting-share {
+    gap: 6px;
+  }
+  .waiting button {
+    min-height: 38px;
+    padding-block: 4px;
+  }
+}

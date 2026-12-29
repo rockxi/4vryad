@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "test": "tsx --test tests/game.test.ts",
-    "test:api": "tsx --test tests/api.test.ts tests/history.test.ts tests/avatar.test.ts",
+    "test:api": "tsx --test tests/api.test.ts tests/history.test.ts tests/avatar.test.ts tests/friends.test.ts tests/notifications.test.ts",
     "test:ui": "playwright test"
   },
   "dependencies": {

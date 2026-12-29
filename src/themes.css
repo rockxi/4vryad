@@ -178,7 +178,7 @@
 .look-sample {
   flex: 0 0 35%;
   aspect-ratio: 1.75;
-  max-height: clamp(36px, (100dvh - 490px) / 6, 68px);
+  max-height: clamp(34px, (100dvh - 514px) / 7, 68px);
   background: center/cover;
   display: grid;
   place-items: center;
@@ -1240,7 +1240,7 @@ html[data-skin='bricks'] .chip.black:after {
     max-height: clamp(190px, calc(100dvh - 605px), 370px);
   }
   .app:not(.expanded) main:has(.looks, .customize) .stage {
-    max-height: clamp(150px, calc(100dvh - 668px), 325px);
+    max-height: clamp(150px, calc(100dvh - 716px), 325px);
   }
   .looks,
   .customize {

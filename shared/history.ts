@@ -3,6 +3,7 @@ import type { Clock, TimeControl } from './clock.ts'
 import type { Board, Color, Point } from './game.ts'
 
 export interface GameSummary extends TimeControl {
+  rated?: boolean
   code: string
   round: number
   isPrivate: boolean
@@ -27,6 +28,7 @@ export interface GamePosition extends GameSummary {
 }
 
 export interface TournamentHistory extends TimeControl {
+  rated?: boolean
   code: string
   name: string
   size: number
