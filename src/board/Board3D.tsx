@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Board, Color, Point } from '../../shared/game.ts'
 import { palette, type ChipModel } from './geometry.ts'
+import { type Skin, boardStyles } from './skins.ts'
 import { createScene } from './scene.ts'
 import './board.css'
 
+export type { Skin } from './skins.ts'
 export { defaultModel, type ChipModel } from './geometry.ts'
 
 export type Board3DProps = {
@@ -12,14 +14,16 @@ export type Board3DProps = {
   onPlay?: (cell: number) => void
   line: Point[]
   lastCell?: number | null
+  skin?: Skin
   mode?: 1 | 2 | 3 | 4
   model: ChipModel
   view: { type: 'reset' | 'top'; id: number }
 }
 
-function FlatBoard({ board, onPlay, line, lastCell, model }: Board3DProps) {
+function FlatBoard({ board, onPlay, line, lastCell, model, skin = 'classic' }: Board3DProps) {
+  const colors = skin === 'classic' ? palette : boardStyles[skin].palette
   return (
-    <div className="flat-board" aria-label="Игровое поле, вид сверху">
+    <div className="flat-board" data-board={skin} aria-label="Игровое поле, вид сверху">
       <div>
         {board.map((stack, cell) => {
           const winning = line.some((p) => p.cell === cell)
@@ -32,7 +36,7 @@ function FlatBoard({ board, onPlay, line, lastCell, model }: Board3DProps) {
               disabled={!onPlay || stack.length >= 5}
               onClick={() => onPlay?.(cell)}
               style={{
-                borderColor: '#' + palette[cell % 5].toString(16).padStart(6, '0'),
+                borderColor: '#' + colors[cell % 5].toString(16).padStart(6, '0'),
                 outline: winning
                   ? '4px solid #ffb300'
                   : cell === lastCell

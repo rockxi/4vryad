@@ -2,17 +2,21 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   CaretLeftIcon,
   CaretRightIcon,
+  CheckCircleIcon,
   EyeIcon,
   EyeSlashIcon,
+  KeyIcon,
   MagnifyingGlassIcon,
+  PencilSimpleIcon,
   ShieldCheckIcon,
   SignOutIcon,
   TrophyIcon,
   UsersIcon,
 } from '@phosphor-icons/react'
-import type { Api, ManagedUser, Status, User } from '../shared/api.ts'
+import type { Api, ManagedUser, ProfileUpdate, Status, User } from '../shared/api.ts'
 import { request } from './api.ts'
 import './accounts.css'
+import './profile.css'
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось связаться с сервером'
@@ -56,7 +60,12 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
           Регистрация
         </button>
       </div>
-      <form className="stack" onSubmit={submit}>
+      <form
+        className="stack"
+        method="post"
+        action={register ? '/api/register' : '/api/login'}
+        onSubmit={submit}
+      >
         {register && (
           <label>
             Имя
@@ -105,6 +114,14 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
             {visible ? <EyeSlashIcon size={22} weight="bold" /> : <EyeIcon size={22} weight="bold" />}
           </button>
         </div>
+        <p className="account-privacy">
+          {register
+            ? 'Создайте отдельный пароль для игры. Имя будет видно в рейтинге.'
+            : 'Введите пароль от игры. Пароль от вашей почты здесь не нужен.'}
+          <a href="/privacy.html" target="_blank" rel="noopener noreferrer">
+            Политика конфиденциальности
+          </a>
+        </p>
         {error && (
           <div className="error" role="alert">
             {error}
@@ -129,13 +146,58 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
 
 export function Profile({
   user,
+  onChange,
   onAdmin,
   onLogout,
 }: {
   user: User
+  onChange: (user: User) => void
   onAdmin: () => void
   onLogout: () => void
 }) {
+  const [editing, setEditing] = useState<'name' | 'password' | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  function edit(field: typeof editing) {
+    setEditing(field)
+    setError('')
+    setNotice('')
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editing || busy) return
+    const fields = new FormData(event.currentTarget)
+    const name = String(fields.get('name') ?? '').trim()
+    const newPassword = String(fields.get('newPassword') ?? '')
+    if (editing === 'name' && name.length < 2) {
+      setError('Введите имя длиной от 2 до 24 символов.')
+      return
+    }
+    if (editing === 'password' && newPassword !== fields.get('repeatPassword')) {
+      setError('Новые пароли не совпадают.')
+      return
+    }
+    const changes: ProfileUpdate =
+      editing === 'name'
+        ? { name }
+        : { currentPassword: String(fields.get('currentPassword') ?? ''), newPassword }
+    setError('')
+    setBusy(true)
+    try {
+      const result = await request<Api['PATCH /api/profile']>('/api/profile', changes, 'PATCH')
+      onChange(result.user)
+      setEditing(null)
+      setNotice(editing === 'name' ? 'Имя сохранено' : 'Пароль изменён')
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="stack account">
       <div className="account-person">
@@ -147,30 +209,119 @@ export function Profile({
           <div className="muted">{user.email}</div>
         </div>
       </div>
-      <div className="account-stats">
-        <div className="account-score">
-          <TrophyIcon weight="fill" size={24} /> Рейтинг Эло <b>{user.rating}</b>
-        </div>
-        <div>
-          <strong>{user.wins}</strong>Победы
-        </div>
-        <div>
-          <strong>{user.draws}</strong>Ничьи
-        </div>
-        <div>
-          <strong>{user.losses}</strong>Поражения
-        </div>
-      </div>
-      {user.admin && (
-        <button className="primary" onClick={onAdmin}>
-          <UsersIcon size={22} weight="bold" />
-          Пользователи
-        </button>
+      {editing ? (
+        <form className="stack profile-form" method="post" action="/api/profile" onSubmit={save}>
+          {editing === 'name' ? (
+            <label>
+              Имя
+              <input
+                name="name"
+                autoComplete="nickname"
+                defaultValue={user.name}
+                minLength={2}
+                maxLength={24}
+                autoFocus
+                required
+              />
+            </label>
+          ) : (
+            <>
+              <input type="hidden" name="email" autoComplete="username" value={user.email} />
+              <label>
+                Текущий пароль
+                <input
+                  type="password"
+                  name="currentPassword"
+                  autoComplete="current-password"
+                  maxLength={128}
+                  autoFocus
+                  required
+                />
+              </label>
+              <label>
+                Новый пароль
+                <input
+                  type="password"
+                  name="newPassword"
+                  autoComplete="new-password"
+                  placeholder="Не менее 8 символов"
+                  minLength={8}
+                  maxLength={128}
+                  required
+                />
+              </label>
+              <label>
+                Повторите новый пароль
+                <input
+                  type="password"
+                  name="repeatPassword"
+                  autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  required
+                />
+              </label>
+              <p className="muted">После смены пароля на других устройствах нужно будет войти заново.</p>
+            </>
+          )}
+          {error && (
+            <div className="error" role="alert">
+              {error}
+            </div>
+          )}
+          <div className="profile-actions">
+            <button type="button" className="secondary" disabled={busy} onClick={() => edit(null)}>
+              Отмена
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? 'Сохраняем…' : 'Сохранить'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          {notice && (
+            <div className="profile-notice" role="status">
+              <CheckCircleIcon size={20} weight="bold" />
+              {notice}
+            </div>
+          )}
+          <div className="profile-options">
+            <button className="plain" onClick={() => edit('name')}>
+              <PencilSimpleIcon size={19} weight="bold" />
+              Изменить имя
+            </button>
+            <button className="plain" onClick={() => edit('password')}>
+              <KeyIcon size={19} weight="bold" />
+              Сменить пароль
+            </button>
+          </div>
+          <div className="account-stats">
+            <div className="account-score">
+              <TrophyIcon weight="fill" size={24} /> Рейтинг Эло <b>{user.rating}</b>
+            </div>
+            <div>
+              <strong>{user.wins}</strong>Победы
+            </div>
+            <div>
+              <strong>{user.draws}</strong>Ничьи
+            </div>
+            <div>
+              <strong>{user.losses}</strong>Поражения
+            </div>
+          </div>
+          {user.admin && (
+            <button className="primary" onClick={onAdmin}>
+              <UsersIcon size={22} weight="bold" />
+              Пользователи
+            </button>
+          )}
+          <button className="secondary" onClick={onLogout}>
+            <SignOutIcon size={21} weight="bold" />
+            Выйти из аккаунта
+          </button>
+        </>
       )}
-      <button className="secondary" onClick={onLogout}>
-        <SignOutIcon size={21} weight="bold" />
-        Выйти из аккаунта
-      </button>
     </div>
   )
 }

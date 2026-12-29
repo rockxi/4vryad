@@ -1,4 +1,5 @@
 import {
+  PaletteIcon,
   CircleIcon,
   HexagonIcon,
   SquareIcon,
@@ -7,12 +8,15 @@ import {
   UploadSimpleIcon,
   ArrowCounterClockwiseIcon,
 } from '@phosphor-icons/react'
-import { defaultModel, type ChipModel } from './board/Board3D'
+import { defaultModel, type ChipModel, type Skin } from './board/Board3D'
 import { downloadModel } from './board/stl'
 import { useState } from 'react'
-export type Theme = 'sky' | 'dawn' | 'night' | 'custom'
+import { looks } from './Looks'
+export type Theme = 'sky' | 'dawn' | 'night' | 'custom' | Exclude<Skin, 'classic'>
 
 interface Props {
+  skin: Skin
+  chooseSkin: () => void
   model: ChipModel
   change: (m: ChipModel) => void
   theme: Theme
@@ -21,7 +25,17 @@ interface Props {
   custom: string
   close: () => void
 }
-export function Customize({ model, change, theme, setTheme, custom, upload, close }: Props) {
+export function Customize({
+  skin,
+  chooseSkin,
+  model,
+  change,
+  theme,
+  setTheme,
+  custom,
+  upload,
+  close,
+}: Props) {
   const [error, setError] = useState('')
   async function photo(file?: File) {
     if (!file) return
@@ -50,13 +64,17 @@ export function Customize({ model, change, theme, setTheme, custom, upload, clos
           <XIcon weight="bold" />
         </button>
       </div>
+      <button className="secondary current-look" onClick={chooseSkin}>
+        <PaletteIcon weight="fill" />
+        Тема · {looks[skin].name}
+      </button>
       <div className="field">
         <h3>Фон</h3>
         <div className="options">
-          {(['sky', 'dawn', 'night'] as const).map((v, i) => (
+          {([looks[skin].bg, 'dawn', 'night'] as const).map((v, i) => (
             <button aria-pressed={theme === v} key={v} onClick={() => setTheme(v)}>
               <i className={'swatch ' + v} />
-              {['Небо', 'Закат', 'Ночь'][i]}
+              {[skin === 'classic' ? 'Небо' : 'В стиле темы', 'Закат', 'Ночь'][i]}
             </button>
           ))}
         </div>
@@ -115,7 +133,7 @@ export function Customize({ model, change, theme, setTheme, custom, upload, clos
           />
         </label>
       ))}
-      <button className="plain stl" onClick={() => downloadModel(model)}>
+      <button className="plain stl" onClick={() => downloadModel(model, skin)}>
         <DownloadSimpleIcon weight="bold" />
         Скачать фишку в STL
       </button>
@@ -125,7 +143,7 @@ export function Customize({ model, change, theme, setTheme, custom, upload, clos
           aria-label="Сбросить оформление"
           title="Сбросить оформление"
           onClick={() => {
-            setTheme('sky')
+            setTheme(looks[skin].bg)
             change(defaultModel)
           }}
         >

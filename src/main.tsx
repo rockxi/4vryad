@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
@@ -8,6 +8,7 @@ import {
   BookOpenIcon,
   CubeIcon,
   GearSixIcon,
+  PaletteIcon,
   GridNineIcon,
   HandSwipeRightIcon,
   SpeakerHighIcon,
@@ -18,10 +19,13 @@ import {
 } from '@phosphor-icons/react'
 import '@fontsource-variable/nunito'
 import '@fontsource-variable/rubik'
+import '@fontsource-variable/unbounded'
+import '@fontsource-variable/oswald'
+import '@fontsource-variable/onest'
 import './style.css'
 import { type Api, type Room, type User } from '../shared/api'
 import { turn } from '../shared/game'
-import Board3D, { defaultModel } from './board/Board3D'
+import Board3D, { defaultModel, type Skin } from './board/Board3D'
 import { request, ApiError } from './api'
 import {
   useLocal,
@@ -39,8 +43,15 @@ import { Auth, Profile, Admin, Leaderboard } from './Accounts'
 import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
 
+import { CompactClocks } from './Clocks'
+import { ModePicker } from './Modes'
+import { control, type TimeControl } from '../shared/clock'
+import { Looks, looks, Wordmark } from './Looks'
+import './themes.css'
+
 const titles = {
-  auth: 'Аккаунт',
+  modes: 'Режим игры',
+  auth: 'Аккаунт «4 в ряд 3D»',
   profile: 'Мой профиль',
   admin: 'Пользователи',
   rating: 'Рейтинг игроков',
@@ -61,11 +72,20 @@ function App() {
   const [notice, notify] = useState('')
   const [modal, open] = useState<DialogName | null>(null)
   const [pending, setPending] = useState('')
+  const [inviteCode, setInviteCode] = useState(invitation)
   const [online, setOnline] = useState(!!invitation)
   const [level, setLevel] = useSaved<Level>('level', 2)
   const [choice, setChoice] = useSaved<Choice>('color', 'white')
   const [privateRoom, setPrivate] = useState(false)
-  const [settings, customize] = useState(false)
+  const [settings, customize] = useState<false | 'looks' | 'edit'>(false)
+  const [serverOffsetMs, setOffset] = useState(0)
+  const [timeControl, setControl] = useSaved<TimeControl>('timeControl', control())
+  const [savedSkin, setSkin] = useSaved<Skin>('skin', 'classic')
+  const skin = Object.hasOwn(looks, savedSkin) ? savedSkin : 'classic'
+  useLayoutEffect(() => {
+    document.documentElement.dataset.skin = skin
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', looks[skin].accent)
+  }, [skin])
   const [model, changeModel] = useSaved('model', defaultModel)
   const [theme, setTheme] = useSaved<Theme>('theme', 'sky')
   const [photo, upload] = useSaved('photo', '')
@@ -93,6 +113,7 @@ function App() {
     !settings
   const look = (type: 'reset' | 'top') => setView((v) => ({ id: v.id + 1, type }))
   const close = () => {
+    setInviteCode('')
     setPending('')
     open(null)
   }
@@ -126,7 +147,19 @@ function App() {
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [modal])
-  const playing = !!local || room?.status === 'playing'
+  const playing = (!!local && !local.winner) || room?.status === 'playing'
+  const showSmallClocks = (big || !!settings) && playing && match && match.mode !== 'classic'
+  function home() {
+    if (playing || busy) return
+    customize(false)
+    setOnline(false)
+    window.scrollTo(0, 0)
+    if (room?.status === 'waiting') {
+      leave()
+      return
+    }
+    reset()
+  }
   useEffect(() => {
     if (settings) {
       if (innerHeight < 610) document.querySelector('aside')?.scrollIntoView({ block: 'start' })
@@ -140,6 +173,8 @@ function App() {
   useEffect(() => {
     if (match?.winner || room?.status === 'cancelled') {
       expand(false)
+      customize(false)
+      open((m) => (m === 'quit' ? null : m))
       if (innerWidth < 610 && innerHeight < 610)
         requestAnimationFrame(() =>
           document.querySelector('aside')?.scrollIntoView({ block: 'nearest' }),
@@ -166,8 +201,10 @@ function App() {
   async function onlineAction(path: string, body: unknown = {}, newRoom = false) {
     if (busy) return
     setBusy(true)
+    const sentAt = Date.now()
     try {
       const { room: r } = await request<{ room: Room }>(path, body)
+      setOffset(r.serverNow - (sentAt + Date.now()) / 2)
       if (newRoom) {
         look('reset')
         ai.end()
@@ -197,14 +234,31 @@ function App() {
       return
     }
     if (action === 'create')
-      await onlineAction('/api/rooms', { hostColor: pick(choice), isPrivate: privateRoom }, true)
+      await onlineAction(
+        '/api/rooms',
+        { hostColor: pick(choice), isPrivate: privateRoom, ...timeControl },
+        true,
+      )
     else await onlineAction('/api/rooms/' + action + '/join', {}, true)
   }
   async function me(afterLogin = false) {
     try {
+      const sentAt = Date.now()
       const state = await request<Api['GET /api/me']>('/api/me')
       setUser(state.user)
-      if (state.room) {
+      const previousResult =
+        state.room?.status === 'finished' && (pending || inviteCode || (local && !local.winner))
+      if (state.room && previousResult) {
+        const color =
+          state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
+        notify(
+          state.room.winner === color
+            ? 'Предыдущая партия выиграна по времени.'
+            : 'В предыдущей партии у вас закончилось время.',
+        )
+      }
+      if (state.room && !previousResult) {
+        setOffset(state.room.serverNow - (sentAt + Date.now()) / 2)
         setRoom(state.room)
         setOnline(true)
         ai.end()
@@ -213,8 +267,7 @@ function App() {
       } else if (afterLogin) {
         close()
         if (pending) await enter(pending, true)
-      } else if (invitation) {
-        ai.end()
+      } else if (inviteCode) {
         open('rooms')
       }
     } catch (error) {
@@ -233,11 +286,17 @@ function App() {
       timer: number
     async function update(code: string) {
       try {
+        const sentAt = Date.now()
         const { room: r } = await request<{ room: Room }>('/api/rooms/' + code)
         if (disposed) return
+        if (r.mode !== 'classic') setOffset(r.serverNow - (sentAt + Date.now()) / 2)
         if (r.moves !== room?.moves || r.status !== room.status) {
           accept(r)
-          if (r.status !== 'playing') open(null)
+          if (room?.status === 'waiting' && r.status === 'playing') {
+            customize(false)
+            expand(false)
+            close()
+          } else if (r.status !== 'playing') close()
         }
         setOffline(false)
       } catch (error) {
@@ -249,9 +308,13 @@ function App() {
         }
         setOffline(true)
       }
-      if (!disposed) timer = window.setTimeout(() => update(code), document.hidden ? 5000 : 1100)
+      if (!disposed)
+        timer = window.setTimeout(
+          () => update(code),
+          document.hidden ? 3500 : room?.mode === 'classic' ? 1100 : 500,
+        )
     }
-    timer = window.setTimeout(() => update(room.code), 850)
+    timer = window.setTimeout(() => update(room.code), room.mode === 'classic' ? 850 : 400)
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -261,7 +324,7 @@ function App() {
   function start() {
     if (online) void enter('create')
     else {
-      ai.begin(choice, level)
+      ai.begin(choice, level, timeControl.mode, timeControl.seconds)
       look('reset')
     }
   }
@@ -291,11 +354,22 @@ function App() {
         style={theme === 'custom' && photo ? { backgroundImage: 'url(' + photo + ')' } : undefined}
       />
       <header>
-        <div className="logo" aria-label="4 в ряд 3D">
-          <b>4</b>
-          <strong>В РЯД</strong>
-          <i>3D</i>
-        </div>
+        <button
+          type="button"
+          className="logo"
+          aria-label="4 в ряд 3D · На главную"
+          title={
+            playing
+              ? '4 в ряд 3D'
+              : room?.status === 'waiting'
+                ? 'Закрыть комнату и вернуться на главную'
+                : 'На главную'
+          }
+          onClick={home}
+          disabled={playing || busy}
+        >
+          <Wordmark skin={skin} />
+        </button>
         <nav>
           <button className="float" onClick={() => open('rating')} aria-label="Рейтинг">
             <TrophyIcon weight="fill" />
@@ -323,10 +397,10 @@ function App() {
           </button>
           <button
             className="float round"
-            aria-pressed={settings}
+            aria-pressed={settings === 'edit'}
             title="Оформление"
             aria-label="Оформление"
-            onClick={() => customize(!settings)}
+            onClick={() => customize(settings === 'edit' ? false : 'edit')}
           >
             <GearSixIcon weight="fill" />
           </button>
@@ -342,8 +416,20 @@ function App() {
       </header>
       <main className={match && !settings ? 'in-game' : ''}>
         <aside>
-          {settings ? (
+          {settings === 'looks' ? (
+            <Looks
+              skin={skin}
+              change={(v) => {
+                setSkin(v)
+                setTheme(looks[v].bg)
+              }}
+              edit={() => customize('edit')}
+              close={() => customize(false)}
+            />
+          ) : settings === 'edit' ? (
             <Customize
+              skin={skin}
+              chooseSkin={() => customize('looks')}
               model={model}
               change={changeModel}
               theme={theme}
@@ -356,6 +442,7 @@ function App() {
             <Waiting room={room} busy={busy} leave={leave} />
           ) : match ? (
             <Match
+              serverOffsetMs={serverOffsetMs}
               room={room}
               local={local}
               myColor={myColor}
@@ -365,12 +452,14 @@ function App() {
               quit={() => open('quit')}
               reset={reset}
               replay={() => {
-                ai.begin(myColor, local?.level ?? level)
+                ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
                 look('reset')
               }}
             />
           ) : (
             <Setup
+              timeControl={timeControl}
+              chooseMode={() => open('modes')}
               {...{
                 online,
                 setOnline,
@@ -383,13 +472,14 @@ function App() {
                 start,
               }}
               openRooms={() => open('rooms')}
-              busy={busy || (!ready && online)}
+              busy={busy || !ready}
             />
           )}
         </aside>
         <div className="table">
           <div className="stage">
             <Board3D
+              skin={skin}
               mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
               board={board}
               color={myColor}
@@ -401,24 +491,45 @@ function App() {
             />
           </div>
           <div className="tools">
-            <span className="drag">
-              {big && match ? (
-                match.winner || room?.status === 'cancelled' ? (
-                  'Партия завершена'
-                ) : room?.status === 'waiting' ? (
-                  'Ждём соперника'
-                ) : next === myColor ? (
-                  'Ваш ход'
+            {showSmallClocks && match ? (
+              <CompactClocks
+                match={match}
+                myColor={myColor}
+                next={next}
+                serverOffsetMs={serverOffsetMs}
+              />
+            ) : (
+              <span className="drag">
+                {big && match ? (
+                  match.winner || room?.status === 'cancelled' ? (
+                    'Партия завершена'
+                  ) : room?.status === 'waiting' ? (
+                    'Ждём соперника'
+                  ) : next === myColor ? (
+                    'Ваш ход'
+                  ) : (
+                    'Ход соперника'
+                  )
                 ) : (
-                  'Ход соперника'
-                )
-              ) : (
-                <>
-                  <HandSwipeRightIcon weight="bold" />
-                  Вращайте поле
-                </>
-              )}
-            </span>
+                  <>
+                    <HandSwipeRightIcon weight="bold" />
+                    Вращайте поле
+                  </>
+                )}
+              </span>
+            )}
+            {!big && !playing && (
+              <button
+                className="theme-toggle"
+                aria-label="Темы"
+                title="Темы"
+                aria-pressed={settings === 'looks'}
+                onClick={() => customize(settings === 'looks' ? false : 'looks')}
+              >
+                <PaletteIcon weight="fill" />
+                <span>Темы</span>
+              </button>
+            )}
             <div>
               <button
                 aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
@@ -449,7 +560,20 @@ function App() {
           }}
         >
           <Dialog.Portal>
-            <Dialog.Overlay className="veil" />
+            <Dialog.Overlay
+              className="veil"
+              onPointerDown={(e) => {
+                const rect = document.querySelector('.logo')?.getBoundingClientRect()
+                if (
+                  rect &&
+                  e.clientX >= rect.left &&
+                  e.clientX <= rect.right &&
+                  e.clientY >= rect.top &&
+                  e.clientY <= rect.bottom
+                )
+                  home()
+              }}
+            />
             <Dialog.Content className={'dialog ' + modal} aria-describedby={undefined}>
               <div className="row dialog-header">
                 <Dialog.Title>{titles[modal]}</Dialog.Title>
@@ -457,6 +581,15 @@ function App() {
                   <XIcon weight="bold" />
                 </Dialog.Close>
               </div>
+              {modal === 'modes' && (
+                <ModePicker
+                  value={timeControl}
+                  apply={(value) => {
+                    setControl(value)
+                    close()
+                  }}
+                />
+              )}
               {modal === 'auth' && (
                 <>
                   {pending && (
@@ -471,6 +604,7 @@ function App() {
               {modal === 'profile' && user && (
                 <Profile
                   user={user}
+                  onChange={setUser}
                   onAdmin={() => open('admin')}
                   onLogout={() => void request('/api/logout', {}).then(signedOut).catch(showError)}
                 />
@@ -479,7 +613,7 @@ function App() {
               {modal === 'rating' && <Leaderboard user={user} />}
               {modal === 'guide' && <Guide close={close} />}
               {modal === 'rooms' && (
-                <RoomFinder initial={invitation} join={(code) => void enter(code)} busy={busy} />
+                <RoomFinder initial={inviteCode} join={(code) => void enter(code)} busy={busy} />
               )}
               {modal === 'quit' && (
                 <div className="stack">

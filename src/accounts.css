@@ -44,6 +44,39 @@
   margin: -6px 0;
   text-underline-offset: 3px;
 }
+.account-privacy {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.account-privacy a {
+  display: block;
+  margin-top: 5px;
+  text-underline-offset: 3px;
+  color: var(--blue);
+  font-weight: 800;
+}
+.auth .dialog-header h2 {
+  font-size: clamp(19px, 5.3vw, 26px);
+  text-wrap: balance;
+}
+@media (max-height: 640px) {
+  .dialog.auth .stack {
+    gap: 10px;
+  }
+  .dialog.auth .dialog-header {
+    margin-bottom: 9px;
+  }
+  .dialog.auth .account-privacy {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .dialog.auth label {
+    gap: 3px;
+    font-size: 15px;
+  }
+}
 .account-person {
   display: flex;
   gap: 14px;

@@ -14,6 +14,8 @@ import {
 } from '@phosphor-icons/react'
 import type { Api, LobbyRoom, Room } from '../shared/api'
 import { levels, type Choice, type Level } from './game'
+import type { TimeControl } from '../shared/clock'
+import { ModeButton, modeText } from './Modes'
 import { request } from './api'
 
 export function Chip({ color }: { color: Choice }) {
@@ -25,6 +27,8 @@ export function Chip({ color }: { color: Choice }) {
 }
 
 type SetupProps = {
+  timeControl: TimeControl
+  chooseMode: () => void
   online: boolean
   setOnline: (on: boolean) => void
   level: Level
@@ -51,6 +55,7 @@ export function Setup(p: SetupProps) {
           Онлайн
         </button>
       </div>
+      <ModeButton value={p.timeControl} onClick={p.chooseMode} />
       {!p.online ? (
         <div className="field">
           <h3>Сложность</h3>
@@ -129,6 +134,24 @@ export function RoomFinder({
   busy: boolean
 }) {
   const [code, setCode] = useState(initial)
+  const [preview, setPreview] = useState<LobbyRoom>()
+  const [previewError, setPreviewError] = useState('')
+  useEffect(() => {
+    setPreview(undefined)
+    setPreviewError('')
+    if (code.length !== 6) return
+    let active = true
+    request<Api['GET /api/rooms/:code/preview']>('/api/rooms/' + code + '/preview')
+      .then(({ room }) => {
+        if (active) setPreview(room)
+      })
+      .catch((err) => {
+        if (active) setPreviewError(err.message)
+      })
+    return () => {
+      active = false
+    }
+  }, [code])
   const [rooms, setRooms] = useState<LobbyRoom[]>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -157,7 +180,7 @@ export function RoomFinder({
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          join(code)
+          if (preview?.code === code) join(code)
         }}
       >
         <label htmlFor="code">Код комнаты</label>
@@ -173,10 +196,21 @@ export function RoomFinder({
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
           />
-          <button className="primary" disabled={busy || code.length !== 6}>
+          <button className="primary" disabled={busy || preview?.code !== code}>
             Войти
           </button>
         </div>
+        {code.length === 6 && (
+          <div className="preview-room" role="status">
+            {preview?.code === code ? (
+              <>
+                <b>{preview.host.name}</b> · {modeText(preview)}
+              </>
+            ) : (
+              previewError || 'Ищем комнату…'
+            )}
+          </div>
+        )}
       </form>
       <h3>Открытые комнаты</h3>
       {failed ? (
@@ -189,7 +223,10 @@ export function RoomFinder({
         rooms.map((r) => (
           <button key={r.code} className="secondary room" onClick={() => join(r.code)} disabled={busy}>
             <Chip color={r.hostColor} />
-            <span>{r.host.name}</span>
+            <span>
+              {r.host.name}
+              <small>{modeText(r)}</small>
+            </span>
             <small>{r.host.rating} Elo</small>
             <ArrowRightIcon weight="bold" />
           </button>
@@ -215,6 +252,7 @@ export function Waiting({ room, leave, busy }: { room: Room; leave: () => void; 
   return (
     <section className="panel waiting stack">
       <h1>Ждём соперника</h1>
+      <strong className="waiting-mode">{modeText(room)}</strong>
       <p className="muted">
         {room.isPrivate ? 'Войти можно по ссылке или коду.' : 'Комната открыта для всех игроков.'} Игра
         начнётся, когда подключится второй игрок.

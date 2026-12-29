@@ -1,0 +1,40 @@
+.profile-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 6px 10px;
+}
+.profile-options .plain {
+  min-height: 44px;
+  gap: 6px;
+  font-size: 15px;
+  border: 1px solid var(--stroke, #d8e5f4);
+  border-radius: var(--radius, 14px);
+}
+.profile-options .plain:hover {
+  background: var(--pale);
+}
+@media (max-width: 400px) {
+  .profile-options .plain {
+    font-size: 14px;
+    gap: 4px;
+  }
+}
+.profile-form .muted {
+  margin: 0;
+  font-size: 14px;
+}
+.profile-actions {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 12px;
+}
+.profile-actions button {
+  padding-inline: 8px;
+}
+.profile-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--blue);
+  font-size: 15px;
+}

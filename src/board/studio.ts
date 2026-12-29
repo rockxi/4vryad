@@ -7,10 +7,13 @@ import {
   SRGBColorSpace,
 } from 'three'
 
+import { finishes } from './finishes.ts'
+import type { Skin } from './skins.ts'
+
 // The board is always horizontal and the pieces are always stacked. Project
 // each occupied column onto the surface analytically, widening the penumbra
 // as the distance from the occluder grows. No shadow maps or extra passes.
-export function studio() {
+export function studio(skin: Skin = 'classic') {
   return new ShaderMaterial({
     uniforms: {
       towers: { value: new Float32Array(25 * 3) },
@@ -79,6 +82,8 @@ export function studio() {
           float strip = dot(local.xz, vec2(-1.3, -2.1)) - R.x * 0.28;
           color += vec3(0.13, 0.14, 0.16) * smoothstep(-0.3, 0.78, strip) * sky * sky;
         }
+        bool chip = p.y - local.y > .02;
+        ${finishes[skin]}
         float vis = visibility();
         color *= mix(vec3(0.83, 0.91, 1.0), vec3(1.0), vis) * vis;
         gl_FragColor = vec4(color, 1.0);
@@ -87,29 +92,66 @@ export function studio() {
   })
 }
 
-export function decorations() {
+export function decorations(skin: Skin = 'classic') {
   const plane = document.createElement('canvas')
   plane.width = 2048
   plane.height = 140
   const ctx = plane.getContext('2d')!
   ctx.scale(plane.width / 5, plane.height / 0.34)
   ctx.translate(2.5, -2.28)
-  ctx.fillStyle = '#7892b8'
   ctx.textBaseline = 'middle'
-  ctx.font = '900 0.185px Arial, sans-serif'
-  ctx.fillText('4 В РЯД', -2.35, 2.46)
-  ctx.font = 'bold 0.09px Arial, sans-serif'
-  ctx.fillStyle = '#536c8e'
-  ctx.textAlign = 'center'
-  for (let i = 0; i < 4; i++) ctx.fillText(['I', 'II', 'III', '2P'][i], 0.69 + i * 0.37, 2.51)
-  ctx.lineCap = 'round'
-  ctx.lineWidth = 0.016
-  ctx.strokeStyle = '#ffe3eb'
-  ctx.beginPath()
-  ctx.arc(2.265, 2.445, 0.066, -Math.PI * 0.32, Math.PI * 1.32)
-  ctx.moveTo(2.265, 2.37)
-  ctx.lineTo(2.265, 2.436)
-  ctx.stroke()
+  if (skin === 'classic') {
+    ctx.fillStyle = '#7892b8'
+    ctx.font = '900 0.185px Arial, sans-serif'
+    ctx.fillText('4 В РЯД', -2.35, 2.46)
+    ctx.font = 'bold 0.09px Arial, sans-serif'
+    ctx.fillStyle = '#536c8e'
+    ctx.textAlign = 'center'
+    for (let i = 0; i < 4; i++) ctx.fillText(['I', 'II', 'III', '2P'][i], 0.69 + i * 0.37, 2.51)
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 0.016
+    ctx.strokeStyle = '#ffe3eb'
+    ctx.beginPath()
+    ctx.arc(2.265, 2.445, 0.066, -Math.PI * 0.32, Math.PI * 1.32)
+    ctx.moveTo(2.265, 2.37)
+    ctx.lineTo(2.265, 2.436)
+    ctx.stroke()
+  } else if (skin === 'cyber') {
+    ctx.font = '900 .157px monospace'
+    ctx.fillStyle = '#79fcff'
+    ctx.fillText('4 // В РЯД', -2.18, 2.44)
+    ctx.fillStyle = '#3c6782'
+    ctx.fillRect(-0.82, 2.42, 2.1, 0.016)
+    ctx.fillStyle = '#18eeff'
+    ctx.fillRect(-0.82, 2.42, 0.45, 0.016)
+    ctx.transform(1, 0, -0.38, 1, 0.95, 0)
+    for (let i = 0; i < 7; i++) {
+      ctx.fillStyle = i < 4 ? '#f337a3' : '#56325b'
+      ctx.fillRect(1.41 + 0.12 * i, 2.37, 0.078, 0.142)
+    }
+  } else if (skin === 'construct') {
+    ctx.fillStyle = '#fff4df'
+    ctx.font = '1000 .245px Arial, sans-serif'
+    ctx.fillText('4 В РЯД', -2.41, 2.52)
+    ctx.fillStyle = '#e02816'
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath()
+      ctx.arc(0.25 + i * 0.225, 2.497, 0.085, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  } else if (skin === 'nordic') {
+    ctx.fillStyle = '#865c37'
+    ctx.font = 'bold .168px Georgia,serif'
+    ctx.textAlign = 'center'
+    ctx.fillText('4 в ряд', 0, 2.44)
+    for (let i = -1; i < 2; i += 2) {
+      ctx.fillRect(0.41 * i, 2.435, 0.8 * i, 0.009)
+    }
+  } else {
+    ctx.fillStyle = '#1b428c'
+    ctx.font = '1000 .225px Arial, sans-serif'
+    ctx.fillText('4 В РЯД', -2.35, 2.51)
+  }
   const texture = new CanvasTexture(plane)
   texture.colorSpace = SRGBColorSpace
   texture.anisotropy = 4
@@ -117,7 +159,7 @@ export function decorations() {
     new PlaneGeometry(5, 0.34),
     new MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false }),
   )
-  mesh.position.set(0, 0.058, 2.45)
+  mesh.position.set(0, skin === 'classic' ? 0.058 : skin === 'bricks' ? -0.04 : 0.002, 2.45)
   mesh.rotation.x = -Math.PI / 2
   return mesh
 }

@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react'
 import { emptyBoard, play, turn, type Board, type Color, type Result } from '../shared/game'
 import { chooseMove } from '../shared/ai'
+import {
+  afterMove,
+  control,
+  initialClock,
+  remaining,
+  type Clock,
+  type Mode,
+  type TimeControl,
+} from '../shared/clock'
 
 export type Level = 1 | 2 | 3
 export type Choice = Color | 'random'
@@ -19,25 +28,113 @@ for (const [key, letters] of Object.entries({
 })) {
   demo[Number(key)] = Array.from(letters, (c) => (c === 'b' ? 'black' : 'white'))
 }
-export type LocalGame = Result & { board: Board; moves: number[]; color: Color; level: Level }
-function start(color: Color, level: Level): LocalGame {
-  return { board: emptyBoard(), moves: [], color, level, winner: null, line: [] }
+export type LocalGame = Result &
+  TimeControl & {
+    board: Board
+    moves: number[]
+    color: Color
+    level: Level
+    clock: Clock
+    reason: 'timeout' | 'line' | 'draw' | null
+  }
+
+function start(color: Color, level: Level, rules: TimeControl): LocalGame {
+  return {
+    ...rules,
+    board: emptyBoard(),
+    moves: [],
+    color,
+    level,
+    winner: null,
+    reason: null,
+    line: [],
+    clock: initialClock(rules, Date.now()),
+  }
 }
-function add(game: LocalGame, cell: number) {
-  return { ...game, ...play(game.board, cell, turn(game.board)), moves: [...game.moves, cell] }
+
+function checkExpiry(game: LocalGame, now: number): LocalGame {
+  if (game.winner || game.mode === 'classic') return game
+  const side = turn(game.board)
+  if (remaining(game.clock, side, side, now) > 0) return game
+  return {
+    ...game,
+    winner: flip(side),
+    reason: 'timeout',
+    clock: { ...game.clock, [side]: 0, startedAt: null },
+  }
 }
+
+function add(game: LocalGame, cell: number, now: number): LocalGame {
+  const checked = checkExpiry(game, now)
+  if (checked.winner) return checked
+  const side = turn(game.board)
+  const move = play(game.board, cell, side)
+  return {
+    ...game,
+    ...move,
+    reason: move.winner === 'draw' ? 'draw' : move.winner ? 'line' : null,
+    moves: [...game.moves, cell],
+    clock: afterMove(game, game.clock, side, now, !!move.winner),
+  }
+}
+
 function recover() {
   try {
-    const { moves, color, level } = JSON.parse(sessionStorage.getItem('game') || 'null')
+    const { moves, color, level, mode, seconds, clock } = JSON.parse(
+      sessionStorage.getItem('game') || 'null',
+    )
     if (!['black', 'white'].includes(color) || ![1, 2, 3].includes(level) || !Array.isArray(moves))
       return null
-    return moves.reduce<LocalGame>(add, start(color, level))
+    // Rebuild the legal position without billing any time for historical moves.
+    // Pre-clock saves have no mode and are restored as untimed games.
+    const rules = control(mode, seconds)
+    const rebuilt = moves.reduce<LocalGame>(
+      (g, cell) => {
+        if (g.winner) throw new RangeError()
+        return add(g, cell, 0)
+      },
+      start(color, level, control()),
+    )
+    if (rules.mode === 'classic') return rebuilt
+    if (
+      ![clock.white, clock.black].every(
+        (value) => Number.isFinite(value) && value >= 0 && value <= rules.seconds * 1000,
+      ) ||
+      !(clock.startedAt === null || Number.isFinite(clock.startedAt)) ||
+      (!rebuilt.winner && clock.startedAt === null && clock[turn(rebuilt.board)] !== 0)
+    )
+      return null
+    return checkExpiry({ ...rebuilt, ...rules, clock }, Date.now())
   } catch {
     return null
   }
 }
 export function useLocal() {
   const [local, setLocal] = useState<LocalGame | null>(recover)
+  useEffect(() => {
+    if (!local || local.winner || local.mode === 'classic') return
+    const side = turn(local.board)
+    const clock = local.clock
+    let timer: number
+    // A background tab can freeze. Derive the deadline from the turn timestamp
+    // both on wake and on every player/worker move, independent of timer delivery.
+    function check() {
+      clearTimeout(timer)
+      const now = Date.now()
+      const left = remaining(clock, side, side, now)
+      if (left > 0) timer = window.setTimeout(check, left)
+      else setLocal((g) => (g && g === local ? checkExpiry(g, now) : g))
+    }
+    check()
+    window.addEventListener('pageshow', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pageshow', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [local])
+
   useEffect(() => {
     try {
       sessionStorage.setItem('game', JSON.stringify(local))
@@ -49,7 +146,10 @@ export function useLocal() {
     const respond = (cell: number) => {
       worker?.terminate()
       timer = window.setTimeout(
-        () => setLocal((previous) => (previous === local ? add(local, cell) : previous)),
+        () => {
+          const now = Date.now()
+          setLocal((previous) => (previous === local ? add(local, cell, now) : previous))
+        },
         Math.max(0, 650 - (performance.now() - begin)),
       )
     }
@@ -69,12 +169,15 @@ export function useLocal() {
   }, [local])
   return {
     local,
-    begin: (color: Choice, level: Level) => setLocal(start(pick(color), level)),
+    begin: (color: Choice, level: Level, mode: Mode = 'classic', seconds?: number) =>
+      setLocal(start(pick(color), level, control(mode, seconds))),
     end: () => setLocal(null),
-    move: (cell: number) =>
+    move: (cell: number) => {
+      const now = Date.now()
       setLocal((g) =>
-        g && !g.winner && turn(g.board) === g.color && g.board[cell].length < 5 ? add(g, cell) : g,
-      ),
+        g && !g.winner && turn(g.board) === g.color && g.board[cell].length < 5 ? add(g, cell, now) : g,
+      )
+    },
   }
 }
 

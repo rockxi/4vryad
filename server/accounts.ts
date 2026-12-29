@@ -2,7 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import type { Express, Request, RequestHandler, Response } from 'express'
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import type { Pool, PoolClient } from 'pg'
-import type { User } from '../shared/api.ts'
+import type { ProfileUpdate, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses'
@@ -12,6 +12,14 @@ const sessionDays = 30
 
 function requestEmail(req: Request) {
   return typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+}
+
+function profileName(value: unknown) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (name.length < 2 || name.length > 24 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name)) {
+    throw new HttpError(400, 'Введите имя от 2 до 24 символов')
+  }
+  return name
 }
 
 function validEmail(value: string) {
@@ -49,24 +57,82 @@ export async function bootstrapAdmin(pool: Pool, email: string, password: string
   await transaction(pool, async (db) => {
     const {
       rows: [current],
-    } = await db.query('SELECT id, email, password_hash FROM users WHERE admin FOR UPDATE')
+    } = await db.query('SELECT id, email, admin_bootstrap_hash FROM users WHERE admin FOR UPDATE')
     if (!current) {
       // Never grant admin privileges to a pre-existing unverified account.
-      await db.query('INSERT INTO users(name, email, password_hash, admin) VALUES ($1, $2, $3, true)', [
-        'Администратор',
-        email,
-        await hashPassword(password),
-      ])
+      await db.query(
+        'INSERT INTO users(name, email, password_hash, admin_bootstrap_hash, admin) VALUES ($1, $2, $3, $3, true)',
+        ['Администратор', email, await hashPassword(password)],
+      )
     } else {
       if (current.email !== email) throw new Error('ADMIN_EMAIL differs from the existing administrator')
-      if (!(await passwordMatches(password, current.password_hash))) {
-        await db.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
+      // Password changes made in the profile do not rotate the bootstrap credential.
+      // An explicit change to ADMIN_PASSWORD still lets the operator regain access.
+      if (!(await passwordMatches(password, current.admin_bootstrap_hash))) {
+        await db.query('UPDATE users SET password_hash=$1, admin_bootstrap_hash=$1 WHERE id=$2', [
           await hashPassword(password),
           current.id,
         ])
         await db.query('DELETE FROM sessions WHERE user_id=$1', [current.id])
       }
     }
+  })
+}
+
+async function updateProfile(pool: Pool, id: string, session: string, fields: ProfileUpdate) {
+  const { name, currentPassword, newPassword } = fields
+  if (Object.keys(fields).some((key) => !['name', 'currentPassword', 'newPassword'].includes(key))) {
+    throw new HttpError(400, 'В профиле можно изменить только имя и пароль')
+  }
+  const nextName = name === undefined ? null : profileName(name)
+  const changePassword = newPassword !== undefined || currentPassword !== undefined
+  if (!nextName && !changePassword) throw new HttpError(400, 'Укажите имя или новый пароль')
+
+  const denied = new HttpError(401, 'Войдите в аккаунт')
+  let oldHash: string | null = null
+  let nextHash: string | null = null
+  if (changePassword) {
+    if (!validPassword(newPassword))
+      throw new HttpError(400, 'Новый пароль должен содержать от 8 до 128 символов')
+    if (!validPassword(currentPassword)) throw new HttpError(400, 'Введите текущий пароль')
+    // Keep the expensive scrypt operations outside the account lock, which
+    // is also used to adjudicate timed turns. Compare the hash again below.
+    const {
+      rows: [account],
+    } = await pool.query("SELECT password_hash FROM users WHERE id=$1 AND status='active'", [id])
+    if (!account) throw denied
+    if (!(await passwordMatches(currentPassword, account.password_hash))) {
+      throw new HttpError(400, 'Неверный текущий пароль')
+    }
+    oldHash = account.password_hash
+    nextHash = await hashPassword(newPassword)
+  }
+
+  return transaction(pool, async (db) => {
+    const {
+      rows: [current],
+    } = await db.query("SELECT password_hash FROM users WHERE id=$1 AND status='active' FOR UPDATE", [
+      id,
+    ])
+    if (!current) throw denied
+    // Check the session after acquiring the account lock. Another device
+    // might already have changed the password and revoked this session.
+    const live = await db.query(
+      'SELECT 1 FROM sessions WHERE user_id=$1 AND digest=$2 AND expires_at>clock_timestamp() FOR UPDATE',
+      [id, session],
+    )
+    if (!live.rowCount) throw denied
+    if (oldHash && oldHash !== current.password_hash)
+      throw new HttpError(409, 'Пароль уже изменён. Повторите попытку')
+    const {
+      rows: [user],
+    } = await db.query(
+      `UPDATE users SET name=COALESCE($2,name), password_hash=COALESCE($3,password_hash)
+       WHERE id=$1 RETURNING ${userColumns}`,
+      [id, nextName, nextHash],
+    )
+    if (nextHash) await db.query('DELETE FROM sessions WHERE user_id=$1 AND digest<>$2', [id, session])
+    return user
   })
 }
 
@@ -107,7 +173,8 @@ async function moderate(db: PoolClient, id: string, action: unknown) {
   if (action !== 'active') {
     await db.query('DELETE FROM sessions WHERE user_id = $1', [id])
     await db.query(
-      `UPDATE rooms SET status='cancelled', reason='moderation'
+      `UPDATE rooms SET status='cancelled', reason='moderation',
+                         clock=jsonb_set(clock,'{startedAt}','null')
                     WHERE (host_id=$1 OR guest_id=$1) AND status IN ('waiting', 'playing')`,
       [id],
     )
@@ -187,10 +254,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean) {
   app.post('/api/register', authLimit, async (req, res) => {
     const { password } = req.body
     const email = requestEmail(req)
-    const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
-    if (name.length < 2 || name.length > 24 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name)) {
-      throw new HttpError(400, 'Введите имя от 2 до 24 символов')
-    }
+    const name = profileName(req.body.name)
     if (!validEmail(email)) throw new HttpError(400, 'Проверьте адрес электронной почты')
     if (!validPassword(password))
       throw new HttpError(400, 'Пароль должен содержать от 8 до 128 символов')
@@ -233,6 +297,22 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean) {
       return { user, token: await issueSession(db, user.id) }
     })
     sendSession(res, session.user, session.token)
+  })
+
+  const profileLimit = rateLimit({
+    windowMs: 5 * 60_000,
+    limit: 8,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip: (req, res) =>
+      !res.locals.user || (req.body.currentPassword === undefined && req.body.newPassword === undefined),
+    keyGenerator: (_, res) => res.locals.user.id,
+    message: { error: 'Слишком много попыток смены пароля. Повторите через 5 минут' },
+  })
+  app.patch('/api/profile', profileLimit, async (req, res) => {
+    const user: User | null = res.locals.user
+    if (!user) throw new HttpError(401, 'Войдите в аккаунт')
+    res.json({ user: await updateProfile(pool, user.id, res.locals.sessionKey, req.body) })
   })
 
   app.post('/api/logout', async (req, res) => {

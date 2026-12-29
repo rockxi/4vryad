@@ -9,6 +9,7 @@ import type { Color } from '../shared/game'
 import type { Room } from '../shared/api'
 import { flip, levels, type LocalGame } from './game'
 import { Chip } from './Setup'
+import { ModeLabel, PlayerClock } from './Clocks'
 
 type Props = {
   room: Room | null
@@ -16,13 +17,49 @@ type Props = {
   myColor: Color
   next: Color
   moves: number
+  serverOffsetMs?: number
   busy: boolean
   quit: () => void
   reset: () => void
   replay: () => void
 }
-export function Match({ room, local, myColor, next, moves, busy, quit, reset, replay }: Props) {
-  const winner = room?.winner ?? local?.winner
+function matchTip(match: Room | LocalGame, myColor: Color, myTurn: boolean) {
+  switch (match.reason) {
+    case 'moderation':
+    case 'cancel':
+      return 'Партия остановлена администратором.'
+    case 'timeout':
+      if (match.winner !== myColor) return 'У вас закончилось время.'
+      return 'level' in match ? 'У бота закончилось время.' : 'У соперника закончилось время.'
+    case 'resign':
+      return match.winner === myColor ? 'Соперник сдался.' : 'Вы сдались.'
+    case 'draw':
+      return 'Все 64 фишки на поле.'
+    case 'line':
+      return 'Четыре в ряд! Вращайте поле, чтобы рассмотреть линию.'
+    default:
+      return myTurn
+        ? 'Нажмите на свободную ячейку или стопку, чтобы поставить фишку.'
+        : 'Вращайте поле, чтобы рассмотреть стопки со всех сторон.'
+  }
+}
+
+export function Match({
+  room,
+  local,
+  myColor,
+  next,
+  moves,
+  serverOffsetMs,
+  busy,
+  quit,
+  reset,
+  replay,
+}: Props) {
+  const match = room ?? local
+  if (!match) return null
+  const clocked = match.mode !== 'classic'
+  const winner = match.winner
   const cancelled = room?.status === 'cancelled'
   const done = !!winner || cancelled
   const score = room ? (myColor === room.hostColor ? 1 : -1) * room.hostDelta : 0
@@ -43,21 +80,24 @@ export function Match({ room, local, myColor, next, moves, busy, quit, reset, re
             ? 'Бот думает…'
             : 'Ход соперника'
   return (
-    <section className={'panel match' + (done ? ' finished' : '')}>
-      <div className="status" aria-live="polite">
-        <h1>
-          {winner === myColor && <TrophyIcon weight="fill" />}
-          {status}
-        </h1>
-        <small>
-          {!done
-            ? 'Ход ' + (moves + 1)
-            : cancelled
-              ? 'Без рейтинга'
-              : room
-                ? (score > 0 ? '+' : '') + score + ' Elo'
-                : 'Ходов ' + moves}
-        </small>
+    <section className={'panel match' + (done ? ' finished' : '') + (clocked ? ' clocked' : '')}>
+      <div>
+        <div className="status" aria-live="polite">
+          <h1>
+            {winner === myColor && <TrophyIcon weight="fill" />}
+            {status}
+          </h1>
+          <small>
+            {!done
+              ? 'Ход ' + (moves + 1)
+              : cancelled
+                ? 'Без рейтинга'
+                : room
+                  ? (score > 0 ? '+' : '') + score + ' Elo'
+                  : 'Ходов ' + moves}
+          </small>
+        </div>
+        <ModeLabel mode={match.mode} seconds={match.seconds} />
       </div>
       <div className="players">
         {[myColor, flip(myColor)].map((color) => {
@@ -88,25 +128,14 @@ export function Match({ room, local, myColor, next, moves, busy, quit, reset, re
               <span className="number" title="Осталось фишек">
                 {remaining}
               </span>
+              {clocked && (
+                <PlayerClock match={match} next={next} color={color} serverOffsetMs={serverOffsetMs} />
+              )}
             </div>
           )
         })}
       </div>
-      <p className="muted tip">
-        {cancelled
-          ? 'Партия остановлена администратором.'
-          : room?.reason === 'resign'
-            ? winner === myColor
-              ? 'Соперник сдался.'
-              : 'Вы сдались.'
-            : winner === 'draw'
-              ? 'Все 64 фишки на поле.'
-              : winner
-                ? 'Четыре в ряд! Вращайте поле, чтобы рассмотреть линию.'
-                : mine
-                  ? 'Нажмите на свободную ячейку или стопку, чтобы поставить фишку.'
-                  : 'Вращайте поле, чтобы рассмотреть стопки со всех сторон.'}
-      </p>
+      <p className="muted tip">{matchTip(match, myColor, mine)}</p>
       <div className="match-actions">
         {done ? (
           <>
@@ -148,6 +177,10 @@ const guide = [
     'Выберите соперника',
     'С ботом можно играть без регистрации. Для игры вдвоём войдите в аккаунт и откройте «Онлайн». Создайте комнату и пришлите другу ссылку или введите его код.',
   ],
+  [
+    'Выберите время',
+    'В классической партии часов нет. В блице у каждого игрока свой запас времени на всю партию. В режиме «Ограничение по времени» отсчёт начинается заново на каждом ходу.',
+  ],
 ]
 export function Guide({ close }: { close: () => void }) {
   return (
@@ -187,8 +220,17 @@ export function Guide({ close }: { close: () => void }) {
               засчитывается поражение.
             </p>
           )}
+          {i === 4 && (
+            <p>
+              Ваши часы идут только во время вашего хода, даже если вы открыли настройки или сменили
+              вкладку. Если время истекло, вы проигрываете.
+            </p>
+          )}
         </div>
       ))}
+      <a className="account-help" href="/privacy.html" target="_blank" rel="noopener noreferrer">
+        Политика конфиденциальности
+      </a>
       <button className="primary" onClick={close}>
         <CheckCircleIcon weight="fill" />
         Понятно

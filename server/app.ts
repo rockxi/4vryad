@@ -10,13 +10,18 @@ import { registerRooms } from './rooms.ts'
 interface AppOptions {
   production: boolean
   origin?: string
+  alternateOrigin?: string
 }
 
-export function createApp(pool: Pool, { production, origin }: AppOptions) {
+export function createApp(pool: Pool, { production, origin, alternateOrigin }: AppOptions) {
   const app = express()
+  const allowedOrigins = new Set([origin, alternateOrigin].filter((s): s is string => !!s))
   if (production) {
-    if (!origin || !origin.startsWith('https://') || new URL(origin).origin !== origin) {
-      throw new Error('APP_ORIGIN must be an HTTPS origin without a trailing slash')
+    if (
+      !origin ||
+      [...allowedOrigins].some((s) => !s.startsWith('https://') || new URL(s).origin !== s)
+    ) {
+      throw new Error('APP_ORIGIN and any APP_ORIGIN_ALT must be HTTPS origins without trailing slashes')
     }
     app.set('trust proxy', 1) // Only nginx can reach the loopback-bound upstream.
   }
@@ -42,7 +47,10 @@ export function createApp(pool: Pool, { production, origin }: AppOptions) {
     const source = req.get('origin')
     const local =
       !production && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(source ?? '')
-    if ((source && source !== origin && !local) || req.get('sec-fetch-site') === 'cross-site') {
+    if (
+      (source && !allowedOrigins.has(source) && !local) ||
+      req.get('sec-fetch-site') === 'cross-site'
+    ) {
       throw new HttpError(403, 'Запрос с другого сайта отклонён')
     }
     if (req.method !== 'DELETE' && !req.is('application/json')) {

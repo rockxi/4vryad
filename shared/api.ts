@@ -1,3 +1,4 @@
+import type { Clock, TimeControl } from './clock.ts'
 import type { Board, Color, Point } from './game.ts'
 
 export interface Player {
@@ -14,13 +15,19 @@ export interface User extends Player {
   admin: boolean
 }
 
+export type ProfileUpdate = {
+  name?: string
+  currentPassword?: string
+  newPassword?: string
+}
+
 export type Status = 'active' | 'blocked' | 'inactive'
 export interface ManagedUser extends User {
   status: Status
   createdAt: string
 }
 
-export interface LobbyRoom {
+export interface LobbyRoom extends TimeControl {
   code: string // 6 capitals/digits
   host: Player
   hostColor: Color
@@ -29,6 +36,8 @@ export interface LobbyRoom {
 }
 
 export interface Room extends LobbyRoom {
+  clock: Clock
+  serverNow: number
   guest: Player | null
   status: 'waiting' | 'playing' | 'finished' | 'cancelled'
   board: Board
@@ -37,7 +46,7 @@ export interface Room extends LobbyRoom {
   lastCell: number | null
   winner: Color | 'draw' | null
   line: Point[]
-  reason: 'line' | 'draw' | 'resign' | 'cancel' | 'moderation' | null
+  reason: 'line' | 'draw' | 'resign' | 'timeout' | 'cancel' | 'moderation' | null
   hostDelta: number // guest rating change is its inverse
 }
 
@@ -47,13 +56,15 @@ export type ApiError = { error: string } // Russian, all non-2xx
 // Name 2–24 characters, password 8–128 characters. Email max 254 characters.
 export interface Api {
   'GET /api/health': { ok: true }
-  'GET /api/me': { user: User | null; room: Room | null } // active room only
+  'GET /api/me': { user: User | null; room: Room | null } // active room or an unseen timeout result
   'POST /api/register': { user: User } // { name, email, password }
   'POST /api/login': { user: User } // { email, password }
+  'PATCH /api/profile': { user: User } // ProfileUpdate
   'POST /api/logout': { ok: true }
   'GET /api/leaderboard': { players: Player[] } // public, top 100
   'GET /api/rooms': { rooms: LobbyRoom[] } // public, open rooms
-  'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean }
+  'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean, mode?: Mode, seconds?: number }
+  'GET /api/rooms/:code/preview': { room: LobbyRoom }
   'POST /api/rooms/:code/join': { room: Room }
   'GET /api/rooms/:code': { room: Room } // participants only
   'POST /api/rooms/:code/move': { room: Room } // { cell: number, moves: number }

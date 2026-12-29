@@ -29,6 +29,7 @@ services:
       PGPASSWORD: ${PGPASSWORD:?set PGPASSWORD}
       NODE_ENV: ${NODE_ENV:-production}
       APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN}
+      APP_ORIGIN_ALT: ${APP_ORIGIN_ALT:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
     healthcheck:

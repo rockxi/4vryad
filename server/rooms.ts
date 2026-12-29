@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import type { Express, Response } from 'express'
 import type { Pool, PoolClient } from 'pg'
 import { emptyBoard, play, turn } from '../shared/game.ts'
+import { afterMove, control, initialClock, remaining, type TimeControl } from '../shared/clock.ts'
 import type { Color } from '../shared/game.ts'
 import type { Room, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
@@ -30,9 +31,9 @@ const publicProfile = (alias: 'h' | 'g') => `json_build_object(
   'id', coalesce(${alias}.id::text, ''), 'name', coalesce(${alias}.name, 'Удалённый игрок'),
   'rating', coalesce(${alias}.rating, 0), 'wins', coalesce(${alias}.wins, 0),
   'draws', coalesce(${alias}.draws, 0), 'losses', coalesce(${alias}.losses, 0))`
-const lobbyColumns = `r.code, r.host_color as "hostColor", r.is_private as "isPrivate",
+const lobbyColumns = `r.code, r.mode, r.seconds, r.host_color as "hostColor", r.is_private as "isPrivate",
   r.created_at as "createdAt", ${publicProfile('h')} as host`
-const roomQuery = `SELECT ${lobbyColumns}, r.status, r.board, r.moves, r.last_cell as "lastCell",
+const roomQuery = `SELECT ${lobbyColumns}, r.status, r.board, r.moves, r.clock, r.last_cell as "lastCell",
   r.winner, r.line, r.reason, r.host_delta as "hostDelta",
   CASE WHEN r.guest_id IS NOT NULL OR r.status='finished' THEN ${publicProfile('g')} END as guest
   FROM rooms r LEFT JOIN users h ON r.host_id=h.id LEFT JOIN users g ON r.guest_id=g.id`
@@ -43,6 +44,7 @@ async function readRoom(db: DB, code: string): Promise<Room> {
     rows: [room],
   } = await db.query<Room>(`${roomQuery} WHERE r.code=$1`, [code])
   if (!room) throw new HttpError(404, 'Комната не найдена')
+  room.serverNow = Date.now()
   room.turn = turn(room.board)
   return room
 }
@@ -55,6 +57,7 @@ function checkParticipant(room: Room, id: string) {
 async function ensureFree(db: DB, id: string) {
   const result = await db.query(`SELECT 1 FROM rooms r WHERE ${active}`, [id])
   if (result.rowCount) throw new HttpError(409, 'Сначала завершите текущую партию')
+  await db.query('DELETE FROM unseen_timeout WHERE user_id=$1', [id])
 }
 
 // All room writes lock the participating accounts, in the same UUID order.
@@ -68,7 +71,13 @@ async function lockPlayers(db: PoolClient, ids: string[]) {
   if (result.rowCount !== ids.length) throw new HttpError(409, 'Игрок больше недоступен')
 }
 
-async function createRoom(db: PoolClient, id: string, hostColor: Color, isPrivate: boolean) {
+async function createRoom(
+  db: PoolClient,
+  id: string,
+  hostColor: Color,
+  isPrivate: boolean,
+  tc: TimeControl,
+) {
   if (!['white', 'black'].includes(hostColor) || typeof isPrivate !== 'boolean') {
     throw new HttpError(400, 'Выберите цвет и тип комнаты')
   }
@@ -77,9 +86,18 @@ async function createRoom(db: PoolClient, id: string, hostColor: Color, isPrivat
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('')
     const result = await db.query(
-      `INSERT INTO rooms(code, host_id, host_color, is_private, board) VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO rooms(code, host_id, host_color, is_private, board, mode, seconds, clock) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT DO NOTHING`,
-      [code, id, hostColor, isPrivate, JSON.stringify(emptyBoard())],
+      [
+        code,
+        id,
+        hostColor,
+        isPrivate,
+        JSON.stringify(emptyBoard()),
+        tc.mode,
+        tc.seconds,
+        initialClock(tc, null),
+      ],
     )
     if (result.rowCount) return readRoom(db, code)
   }
@@ -93,8 +111,8 @@ async function joinRoom(db: PoolClient, code: string, id: string) {
   await lockPlayers(db, [before.host.id, id])
   await ensureFree(db, id)
   const joined = await db.query(
-    "UPDATE rooms SET guest_id=$1, status='playing' WHERE code=$2 AND status='waiting'",
-    [id, code],
+    "UPDATE rooms SET guest_id=$1, status='playing', clock=$3 WHERE code=$2 AND status='waiting'",
+    [id, code, initialClock(before, Date.now())],
   )
   if (!joined.rowCount) throw new HttpError(409, 'Эту комнату уже заняли')
   return readRoom(db, code)
@@ -103,12 +121,14 @@ async function joinRoom(db: PoolClient, code: string, id: string) {
 async function lockedRoom(db: PoolClient, code: string, id: string) {
   const before = await readRoom(db, code)
   checkParticipant(before, id)
+  if (before.reason === 'timeout') return before
   if (before.status !== 'waiting' && before.status !== 'playing')
     throw new HttpError(409, 'Партия уже завершена')
   await lockPlayers(db, before.guest ? [before.host.id, before.guest.id] : [before.host.id])
   const room = await readRoom(db, code)
+  if (room.reason === 'timeout') return room
   if (room.status !== before.status) throw new HttpError(409, 'Состояние комнаты изменилось')
-  return room
+  return settle(db, room)
 }
 
 async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason: Room['reason']) {
@@ -118,9 +138,16 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
   const delta = Math.round(32 * (score - expected))
 
   await db.query(
-    `UPDATE rooms SET status='finished', winner=$1, reason=$2, host_delta=$3 WHERE code=$4`,
-    [winner, reason, delta, room.code],
+    `UPDATE rooms SET status='finished', winner=$1, reason=$2, host_delta=$3, clock=$5 WHERE code=$4`,
+    [winner, reason, delta, room.code, afterMove(room, room.clock, room.turn, room.serverNow, true)],
   )
+  if (reason === 'timeout') {
+    await db.query(
+      `INSERT INTO unseen_timeout(user_id,code) VALUES ($1,$3),($2,$3)
+      ON CONFLICT (user_id) DO UPDATE SET code=excluded.code`,
+      [room.host.id, guest.id, room.code],
+    )
+  }
   for (const [player, points, outcome] of [
     [room.host, delta, score],
     [guest, -delta, 1 - score],
@@ -133,8 +160,50 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
   }
 }
 
+function overdue(room: Room) {
+  return (
+    room.status === 'playing' &&
+    room.mode !== 'classic' &&
+    remaining(room.clock, room.turn, room.turn, room.serverNow) === 0
+  )
+}
+
+// The account locks serialize expiry with turns and moderation. Never use the
+// candidate's stale time or player balances after waiting on another request.
+async function settle(db: PoolClient, room: Room): Promise<Room> {
+  if (!overdue(room)) return room
+  await finish(db, room, opposite(room.turn), 'timeout')
+  return readRoom(db, room.code)
+}
+
+async function currentRoom(pool: Pool, room: Room): Promise<Room> {
+  if (!overdue(room)) return room
+  return transaction(pool, async (db) => {
+    await lockPlayers(db, [room.host.id, room.guest!.id])
+    return settle(db, await readRoom(db, room.code))
+  })
+}
+
+export async function expireRooms(pool: Pool) {
+  const { rows } = await pool.query<{ code: string }>(
+    `
+    SELECT code FROM rooms WHERE status='playing' AND mode <> 'classic'
+      AND (clock->>'startedAt')::bigint + (clock->>(CASE WHEN moves%2=0 THEN 'white' ELSE 'black' END))::bigint <= $1
+    LIMIT 128`,
+    [Date.now()],
+  )
+  for (const { code } of rows) {
+    try {
+      await currentRoom(pool, await readRoom(pool, code))
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 409)) throw error
+    }
+  }
+}
+
 async function move(db: PoolClient, code: string, id: string, cell: number, moves: number) {
   const room = await lockedRoom(db, code, id)
+  if (room.reason === 'timeout') return room
   if (room.status !== 'playing') throw new HttpError(409, 'Дождитесь второго игрока')
   if (moves !== room.moves) throw new HttpError(409, 'Соперник уже сделал ход или поле изменилось')
   const color = room.host.id === id ? room.hostColor : opposite(room.hostColor)
@@ -146,18 +215,23 @@ async function move(db: PoolClient, code: string, id: string, cell: number, move
     if (err instanceof RangeError) throw new HttpError(400, err.message)
     throw err
   }
-  await db.query('UPDATE rooms SET board=$1, line=$2, moves=moves+1, last_cell=$3 WHERE code=$4', [
-    JSON.stringify(next.board),
-    JSON.stringify(next.line),
-    cell,
-    code,
-  ])
+  await db.query(
+    'UPDATE rooms SET board=$1, line=$2, moves=moves+1, last_cell=$3, clock=$5 WHERE code=$4',
+    [
+      JSON.stringify(next.board),
+      JSON.stringify(next.line),
+      cell,
+      code,
+      afterMove(room, room.clock, room.turn, room.serverNow, !!next.winner),
+    ],
+  )
   if (next.winner) await finish(db, room, next.winner, next.winner === 'draw' ? 'draw' : 'line')
   return readRoom(db, code)
 }
 
 async function leave(db: PoolClient, code: string, id: string, expectedStatus: unknown) {
   const room = await lockedRoom(db, code, id)
+  if (room.reason === 'timeout') return room
   // A cancellation submitted while the lobby was open must not become a
   // rated resignation if a guest joined before the next poll.
   if (expectedStatus !== undefined && room.status !== expectedStatus) {
@@ -172,15 +246,32 @@ async function leave(db: PoolClient, code: string, id: string, expectedStatus: u
   return readRoom(db, code)
 }
 
+async function acknowledge(pool: Pool, room: Room, id: string) {
+  if (room.reason === 'timeout') {
+    await pool.query('DELETE FROM unseen_timeout WHERE user_id=$1 AND code=$2', [id, room.code])
+  }
+}
+
 export function registerRooms(app: Express, pool: Pool) {
   app.get('/api/me', async (_, res) => {
     const user: User | null = res.locals.user
     if (!user) return void res.json({ user: null, room: null })
     const {
-      rows: [room],
-    } = await pool.query<Room>(`${roomQuery} WHERE ${active}`, [user.id])
-    if (room) room.turn = turn(room.board)
-    res.json({ user, room: room ?? null })
+      rows: [entry],
+    } = await pool.query<{ code: string }>(
+      `
+      SELECT code FROM rooms r WHERE ${active}
+      UNION ALL SELECT code FROM unseen_timeout WHERE user_id=$1
+      LIMIT 1`,
+      [user.id],
+    )
+    if (!entry) return void res.json({ user, room: null })
+    const room = await currentRoom(pool, await readRoom(pool, entry.code))
+    checkParticipant(room, user.id)
+    await acknowledge(pool, room, user.id)
+    // A clock could have expired in this very request.
+    const player = room.host.id === user.id ? room.host : room.guest
+    res.json({ user: { ...user, ...player }, room })
   })
 
   app.get('/api/rooms', async (_, res) => {
@@ -193,13 +284,35 @@ export function registerRooms(app: Express, pool: Pool) {
   app.post('/api/rooms', async (req, res) => {
     const id = userId(res)
     const { hostColor, isPrivate } = req.body
-    res.json({ room: await transaction(pool, (db) => createRoom(db, id, hostColor, isPrivate)) })
+    let tc: TimeControl
+    try {
+      tc = control(req.body.mode, req.body.seconds)
+    } catch (error) {
+      if (error instanceof RangeError) throw new HttpError(400, error.message)
+      throw error
+    }
+    res.json({ room: await transaction(pool, (db) => createRoom(db, id, hostColor, isPrivate, tc)) })
+  })
+
+  app.get('/api/rooms/:code/preview', async (req, res) => {
+    const code = roomCode(req.params.code)
+    const {
+      rows: [room],
+    } = await pool.query(
+      `SELECT ${lobbyColumns} FROM rooms r
+      JOIN users h ON h.id=r.host_id WHERE r.code=$1 AND r.status='waiting'`,
+      [code],
+    )
+    if (!room) throw new HttpError(404, 'Комната не найдена или уже занята')
+    res.json({ room })
   })
 
   app.get('/api/rooms/:code', async (req, res) => {
     const id = userId(res)
-    const room = await readRoom(pool, roomCode(req.params.code))
-    checkParticipant(room, id)
+    const before = await readRoom(pool, roomCode(req.params.code))
+    checkParticipant(before, id)
+    const room = await currentRoom(pool, before)
+    await acknowledge(pool, room, id)
     res.json({ room })
   })
 
@@ -213,12 +326,16 @@ export function registerRooms(app: Express, pool: Pool) {
     const id = userId(res)
     const code = roomCode(req.params.code)
     const { cell, moves } = req.body
-    res.json({ room: await transaction(pool, (db) => move(db, code, id, cell, moves)) })
+    const room = await transaction(pool, (db) => move(db, code, id, cell, moves))
+    await acknowledge(pool, room, id)
+    res.json({ room })
   })
 
   app.post('/api/rooms/:code/leave', async (req, res) => {
     const id = userId(res)
     const code = roomCode(req.params.code)
-    res.json({ room: await transaction(pool, (db) => leave(db, code, id, req.body.status)) })
+    const room = await transaction(pool, (db) => leave(db, code, id, req.body.status))
+    await acknowledge(pool, room, id)
+    res.json({ room })
   })
 }

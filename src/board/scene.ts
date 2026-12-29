@@ -36,15 +36,15 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
   const scene = new Scene()
   const camera = new PerspectiveCamera(24, 1, 0.1, 100)
   const view = { ...initialView }
-  const lights = studio()
-  const base = new Mesh(boardGeometry(), lights)
+  let lights = studio(props.skin)
+  const base = new Mesh(boardGeometry(props.skin), lights)
   const lamp = new Mesh(indicatorGeometry(), lights)
-  const labels = decorations()
+  let labels = decorations(props.skin)
   const pieces = new Group(),
     markers = new Group()
   const buildChips = () => ({
-    white: chipGeometry(props.model, 'white'),
-    black: chipGeometry(props.model, 'black'),
+    white: chipGeometry(props.model, 'white', props.skin),
+    black: chipGeometry(props.model, 'black', props.skin),
   })
   let chips = buildChips()
   const ghost = new Mesh(chips.white, new MeshBasicMaterial({ transparent: true, opacity: 0.53 }))
@@ -56,6 +56,11 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
   const hover = new Mesh(halo, blue)
   hover.rotation.x = -Math.PI / 2
   scene.add(base, lamp, labels, pieces, markers, ghost, hover)
+  const disposeLabels = () => {
+    labels.geometry.dispose()
+    labels.material.map?.dispose()
+    labels.material.dispose()
+  }
   const disposeChips = () => {
     chips.white.dispose()
     chips.black.dispose()
@@ -85,6 +90,7 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
       falling.mesh.position.y = falling.to + bounce
       if (t === 1) falling = undefined
     }
+    lamp.visible = !props.skin || props.skin === 'classic'
     lamp.position.set(0.69 + ((props.mode ?? 2) - 1) * 0.37, 0, 2.345)
     frameBoard(camera, props.board, view)
     renderer.render(scene, camera)
@@ -310,7 +316,19 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
     update(next: Board3DProps) {
       const previous = props
       props = next
-      const modelChanged = JSON.stringify(next.model) !== JSON.stringify(previous.model)
+      const skinChanged = next.skin !== previous.skin
+      if (skinChanged) {
+        base.geometry.dispose()
+        base.geometry = boardGeometry(next.skin)
+        lights.dispose()
+        lights = studio(next.skin)
+        base.material = lamp.material = lights
+        scene.remove(labels)
+        disposeLabels()
+        labels = decorations(next.skin)
+        scene.add(labels)
+      }
+      const modelChanged = skinChanged || JSON.stringify(next.model) !== JSON.stringify(previous.model)
       const moved = JSON.stringify(next.board) !== JSON.stringify(previous.board)
       const winnerChanged = JSON.stringify(next.line) !== JSON.stringify(previous.line)
       if (next.view.id !== previous.view.id || next.view.type !== previous.view.type) {
@@ -346,9 +364,7 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
       base.geometry.dispose()
       lamp.geometry.dispose()
       lights.dispose()
-      labels.geometry.dispose()
-      labels.material.map?.dispose()
-      labels.material.dispose()
+      disposeLabels()
       ghost.material.dispose()
       halo.dispose()
       bar.dispose()

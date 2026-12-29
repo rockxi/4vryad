@@ -145,42 +145,8 @@ header {
   display: flex;
   align-items: center;
   justify-self: flex-start;
-  transform: rotate(-5deg) skewX(-7deg);
-  color: white;
-  white-space: nowrap;
   line-height: 1;
   font-size: clamp(28px, 2.9vw, 46px);
-  user-select: none;
-  filter: drop-shadow(0 3px 0 #0859ae) drop-shadow(0 4px 5px #015bb538);
-}
-.logo b,
-.logo strong {
-  font-family: var(--pop);
-  font-weight: 900;
-  -webkit-text-stroke: 0.24em #0752a5;
-  paint-order: stroke fill;
-  letter-spacing: -0.045em;
-  text-shadow: 0 0.068em #b8e7ff;
-}
-.logo b {
-  font-size: 1.62em;
-  color: #ffdd3c;
-  text-shadow: 0 0.06em #ff9200;
-  -webkit-text-stroke: 0.155em #0752a5;
-  transform: rotate(-6deg);
-  margin-right: 0.12em;
-}
-.logo i {
-  font: 900 0.56em/1.1 var(--pop);
-  background: linear-gradient(#ffb52e, #ff7504);
-  border: 0.17em solid #0752a5;
-  border-radius: 0.49em;
-  padding: 0.08em 0.24em;
-  box-shadow:
-    inset 0 0.09em #ffde70,
-    inset 0 -0.11em #ed5311;
-  transform: rotate(11deg) translate(0.1em, -0.4em);
-  text-shadow: 0 1px #bb5900;
 }
 nav,
 .actions {

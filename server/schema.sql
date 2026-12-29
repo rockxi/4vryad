@@ -11,6 +11,11 @@ CREATE TABLE IF NOT EXISTS users (
   losses integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+-- Before profile editing was introduced the administrator's password was
+-- always the last one supplied by the environment. Preserve this baseline.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_bootstrap_hash text;
+UPDATE users SET admin_bootstrap_hash=password_hash WHERE admin AND admin_bootstrap_hash IS NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (admin) WHERE admin;
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE status = 'active';
 
@@ -34,7 +39,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   last_cell integer,
   winner text CHECK (winner IN ('white', 'black', 'draw')),
   line jsonb NOT NULL DEFAULT '[]',
-  reason text CHECK (reason IN ('line', 'draw', 'resign', 'cancel', 'moderation')),
+  reason text,
   host_delta integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   CHECK (host_id IS DISTINCT FROM guest_id OR host_id IS NULL),
@@ -44,3 +49,29 @@ CREATE TABLE IF NOT EXISTS rooms (
 CREATE INDEX IF NOT EXISTS rooms_host ON rooms (host_id);
 CREATE INDEX IF NOT EXISTS rooms_guest ON rooms (guest_id);
 CREATE INDEX IF NOT EXISTS rooms_open ON rooms (created_at DESC) WHERE status = 'waiting' AND NOT is_private;
+
+
+-- Older installations have only untimed rooms. Add clocks without restarting
+-- those matches and replace the original, automatically named reason check.
+ALTER TABLE rooms
+  ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'classic' CHECK (mode IN ('classic', 'blitz', 'timed')),
+  ADD COLUMN IF NOT EXISTS seconds integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS clock jsonb NOT NULL DEFAULT '{"white":0,"black":0,"startedAt":null}';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='rooms'::regclass AND conname='rooms_valid_reason') THEN
+    ALTER TABLE rooms DROP CONSTRAINT IF EXISTS rooms_reason_check;
+    ALTER TABLE rooms ADD CONSTRAINT rooms_valid_reason
+      CHECK (reason IN ('line', 'draw', 'resign', 'cancel', 'moderation', 'timeout'));
+  END IF;
+END $$;
+
+-- Only clocks currently running need to be considered by the timeout worker.
+CREATE INDEX IF NOT EXISTS rooms_deadline ON rooms
+  (((clock->>'startedAt')::bigint + (clock->>(CASE WHEN moves%2=0 THEN 'white' ELSE 'black' END))::bigint))
+  WHERE status='playing' AND mode <> 'classic';
+
+CREATE TABLE IF NOT EXISTS unseen_timeout (
+  user_id uuid PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+  code text NOT NULL REFERENCES rooms ON DELETE CASCADE
+);

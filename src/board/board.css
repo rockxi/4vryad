@@ -54,3 +54,40 @@
 .flat-board button span.black {
   background: linear-gradient(120deg, #414858, #121923);
 }
+.flat-board[data-board='cyber'] > div {
+  background: #222741;
+  box-shadow: 0 1.7cqmin #1394a1;
+}
+.flat-board[data-board='cyber'] button {
+  background: #12182e;
+}
+.flat-board[data-board='cyber'] button span.black {
+  border: 1px solid #ff369a;
+}
+.flat-board[data-board='construct'] > div {
+  background: linear-gradient(33deg, #d9361e 20%, #fff2d2 20% 80%, #1e1b1d 80%);
+  border-radius: 1%;
+  box-shadow: 0 1.7cqmin #28231f;
+}
+.flat-board[data-board='construct'] button {
+  background: #fff5d7;
+}
+.flat-board[data-board='nordic'] > div {
+  background: #ecc28e;
+  box-shadow: 0 1.7cqmin #916139;
+}
+.flat-board[data-board='nordic'] button {
+  background: #f6d29c;
+}
+.flat-board[data-board='nordic'] button span.black {
+  background: #472e21;
+}
+.flat-board[data-board='bricks'] > div {
+  border-radius: 2%;
+  background: #ffce11;
+  box-shadow: 0 1.7cqmin #106bcc;
+}
+.flat-board[data-board='bricks'] button {
+  border-radius: 12%;
+  border-width: 2cqmin;
+}

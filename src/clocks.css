@@ -1,0 +1,181 @@
+.clock-mode,
+.compact-clocks,
+.compact-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.clock-mode {
+  font-size: 15px;
+  color: var(--muted);
+  margin-top: 7px;
+  font-weight: 800;
+}
+.clock-mode svg {
+  color: var(--blue);
+  font-size: 18px;
+}
+.player-clock {
+  font: 650 22px/1.1 var(--pop);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+.player-clock[data-active='true'] {
+  color: var(--blue);
+}
+.player-clock[data-urgent='true'] {
+  color: #b82333;
+}
+html[data-skin='cyber'] .player-clock[data-urgent='true'] {
+  color: #ff738d;
+}
+.match.clocked .player {
+  gap: 12px;
+}
+.clocked .number {
+  font-size: 15px;
+  color: var(--muted);
+}
+.clocked .details b {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.clocked .details svg {
+  vertical-align: -0.1em;
+  margin-right: 5px;
+}
+.clocked .details small {
+  white-space: nowrap;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clocked .player-clock {
+  border-left: 1px solid color-mix(in srgb, var(--ink) 20%, transparent);
+  padding-left: 12px;
+}
+.compact-clocks {
+  background: var(--pale);
+  color: var(--ink);
+  box-shadow: 0 2px 9px #07285020;
+  border-radius: 19px;
+  padding: 4px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.compact-clock {
+  border: 2px solid transparent;
+  padding: 6px 8px;
+  border-radius: 15px;
+}
+.compact-clock.current {
+  border-color: var(--blue);
+}
+.compact-clock .chip {
+  width: 15px;
+  height: 12px;
+}
+.compact-clock .player-clock {
+  font-size: 18px;
+}
+.compact-name {
+  font-size: 14px;
+  font-weight: 850;
+}
+html[data-skin='construct'] :is(.compact-clocks, .compact-clock) {
+  border-radius: 0;
+}
+html[data-skin='cyber'] :is(.compact-clocks, .compact-clock) {
+  border-radius: 5px;
+}
+
+@media (max-width: 1100px) {
+  .match.clocked .player {
+    gap: 9px;
+    padding-inline: 10px;
+  }
+  .clocked .player-clock {
+    font-size: 20px;
+    padding-left: 9px;
+  }
+  .clocked .details svg,
+  .compact-name {
+    display: none;
+  }
+  .compact-clock {
+    padding: 5px;
+  }
+  .compact-clock .player-clock {
+    font-size: 16px;
+  }
+}
+@media (max-width: 720px) {
+  .compact-clock {
+    padding: 5px 3px;
+    gap: 4px;
+  }
+  .compact-clock .player-clock {
+    font-size: 15px;
+  }
+  .compact-clock .chip {
+    width: 12px;
+    height: 10px;
+  }
+}
+@media (max-width: 609px), (max-width: 680px) and (max-aspect-ratio: 4/5) {
+  .match.clocked .player {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 9px;
+  }
+  .clocked .player-clock {
+    grid-column: 1/-1;
+    text-align: center;
+    padding: 6px 0 0;
+    border-left: none;
+    border-top: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  }
+  .clock-mode {
+    font-size: 14px;
+    margin-top: 4px;
+  }
+  .clocked .status h1 {
+    font-size: 21px;
+  }
+}
+@media (max-height: 530px) and (min-width: 610px) and (orientation: landscape) {
+  .clock-mode {
+    font-size: 13px;
+    margin-top: 4px;
+  }
+  .match.clocked {
+    gap: 8px;
+  }
+  .clocked .tip {
+    font-size: 13px;
+  }
+}
+@media (max-width: 609px) and (max-height: 675px), (orientation: landscape) and (max-height: 380px) {
+  .match.clocked:not(.finished) .tip {
+    display: none;
+  }
+}
+
+@media (max-width: 609px) and (max-height: 530px) {
+  .app:not(.expanded) .table .tools:has(.compact-clocks) {
+    position: static;
+  }
+  .app:not(.expanded) .table .tools:has(.compact-clocks) > div {
+    flex-direction: row;
+    height: 40px;
+    padding: 0 4px;
+  }
+  .app:not(.expanded) .table:has(.compact-clocks) .stage {
+    width: 100%;
+  }
+}

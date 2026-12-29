@@ -8,6 +8,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { bootstrapAdmin } from '../server/accounts.ts'
 import { createApp } from '../server/app.ts'
+import { expireRooms } from '../server/rooms.ts'
 import { migrate } from '../server/db.ts'
 import type { Player, Room } from '../shared/api.ts'
 
@@ -41,14 +42,29 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
   running = true
   const admin = { email: 'admin@example.org', password: randomBytes(20).toString('hex') }
   const origin = 'https://game.example.org'
+  const alternateOrigin = 'https://game.example.com'
   await migrate(pool)
   await bootstrapAdmin(pool, admin.email, admin.password)
-  const server = createApp(pool, { production: true, origin }).listen(0, '127.0.0.1')
+  const server = createApp(pool, { production: true, origin, alternateOrigin }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => {
     server.close()
   })
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+
+  function samePosition(next: Room, previous: Room) {
+    assert.ok(next.serverNow >= previous.serverNow)
+    assert.deepEqual(next, { ...previous, serverNow: next.serverNow })
+  }
+
+  async function elapse(code: string, ms: number) {
+    // Simulate elapsed wall time only in this test's disposable cluster.
+    await pool.query(
+      `UPDATE rooms SET clock=jsonb_set(clock,'{startedAt}',
+      to_jsonb((clock->>'startedAt')::bigint-$1::bigint)) WHERE code=$2`,
+      [ms, code],
+    )
+  }
 
   function browser() {
     let cookie = ''
@@ -69,7 +85,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
         `${method} ${path} got ${response.status} ${raw}`,
       )
       const data = JSON.parse(raw)
-      assert.doesNotMatch(raw, /password|password_hash|digest/)
+      assert.doesNotMatch(raw, /password|admin_bootstrap_hash|digest/)
       if (!response.ok) assert.equal(typeof data.error, 'string')
       const header = response.headers.get('set-cookie')
       if (header) {
@@ -110,6 +126,22 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       body: JSON.stringify(a),
     })
     assert.equal(denied.status, 403)
+    for (const [source, status] of [
+      [alternateOrigin, 200],
+      [alternateOrigin + '.invalid', 403],
+      ['http://game.example.com', 403],
+    ] as const) {
+      const response = await fetch(url + '/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', origin: source },
+        body: '{}',
+      })
+      assert.equal(response.status, status)
+    }
+    assert.throws(
+      () => createApp(pool, { production: true, origin, alternateOrigin: 'http://game.example.com' }),
+      /HTTPS/,
+    )
     const malformed = await fetch(url + '/register', {
       method: 'POST',
       headers: {
@@ -179,7 +211,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     assert.equal(joined.status, 'playing')
     await alice(route + '/leave', { status: 'waiting' }, 409)
     assert.equal(joined.turn, 'white')
-    assert.deepEqual((await alice('/me')).room, joined)
+    samePosition((await alice('/me')).room, joined)
     await root(route + '/join', {}, 409)
     await root(route + '/move', { cell: 0, moves: 0 }, 403)
     await alice(route + '/move', { cell: 10, moves: 0 }, 409)
@@ -202,7 +234,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     assert.equal(ended.hostDelta, -16)
     assert.equal(ended.guest?.rating, 1216)
     assert.equal(ended.host.losses, 1)
-    assert.deepEqual((await alice(route)).room, ended)
+    samePosition((await alice(route)).room, ended)
     await alice(route + '/leave', {}, 409)
     assert.equal((await alice('/me')).room, null)
     const { players } = await anon('/leaderboard')
@@ -251,11 +283,153 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     await alice(route + '/leave', {}, 409)
   })
 
+  await t.test('legacy schema upgrade preserves classic saves and account ratings', async () => {
+    const { room } = await alice('/rooms', open)
+    const path = '/rooms/' + room.code
+    await bob(path + '/join', {})
+    const played = (await alice(path + '/move', { cell: 12, moves: 0 })).room
+    await pool.query(`ALTER TABLE rooms
+      DROP CONSTRAINT rooms_valid_reason,
+      ADD CONSTRAINT rooms_reason_check CHECK(reason IN ('line','draw','resign','cancel','moderation')),
+      DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock`)
+    await migrate(pool)
+    await migrate(pool)
+    samePosition((await alice('/me')).room, played)
+    assert.equal(played.mode, 'classic')
+    assert.deepEqual(played.clock, { white: 0, black: 0, startedAt: null })
+    await bob(path + '/leave', {})
+  })
+
+  await t.test(
+    'time control presets are validated and private invitations can be previewed',
+    async () => {
+      for (const fields of [
+        { mode: 'unknown' },
+        { mode: null },
+        { mode: 'timed', seconds: 1 },
+        { mode: 'classic', seconds: 180 },
+        { mode: 'blitz', seconds: '60' },
+        { mode: 'timed', seconds: 30.5 },
+        { mode: 'blitz', seconds: null },
+      ]) {
+        await alice('/rooms', { ...open, ...fields }, 400)
+      }
+      const { room } = await alice('/rooms', { ...hidden, mode: 'blitz' })
+      const path = '/rooms/' + room.code
+      assert.equal(room.seconds, 180)
+      assert.deepEqual(room.clock, { white: 180000, black: 180000, startedAt: null })
+      assert.deepEqual((await anon('/rooms')).rooms, [])
+      const preview = (await anon(path + '/preview')).room
+      assert.equal(preview.mode, 'blitz')
+      assert.equal(preview.host.name, a.name)
+      assert.equal(preview.host.email, undefined)
+      assert.equal(preview.seconds, 180)
+      assert.equal(preview.board, undefined)
+      await alice(path + '/leave', {})
+      await anon(path + '/preview', undefined, 404)
+    },
+  )
+
+  await t.test(
+    'blitz debits each colour separately and a late client cannot submit a move',
+    async () => {
+      const { room } = await alice('/rooms', { ...hidden, mode: 'blitz', seconds: 60 })
+      const path = '/rooms/' + room.code
+      const joined = (await bob(path + '/join', {})).room
+      assert.ok(joined.clock.startedAt >= room.serverNow)
+      await anon(path + '/preview', undefined, 404)
+      await elapse(room.code, 5000)
+      await bob(path + '/move', { cell: -1, moves: 0 }, 400)
+      const white = (await bob(path + '/move', { cell: 0, moves: 0, clock: { white: 9e8 } })).room
+      assert.ok(white.clock.white <= 55000 && white.clock.white > 50000)
+      assert.equal(white.clock.black, 60000)
+      await elapse(room.code, 7000)
+      const black = (await alice(path + '/move', { cell: 4, moves: 1 })).room
+      assert.ok(black.clock.black <= 53000 && black.clock.black > 48000)
+      assert.equal(black.clock.white, white.clock.white)
+      samePosition((await alice('/me')).room, black)
+      await elapse(room.code, 56000)
+      const late = (await bob(path + '/move', { cell: 1, moves: 2 })).room
+      assert.equal(late.status, 'finished')
+      assert.equal(late.reason, 'timeout')
+      assert.equal(late.winner, 'black')
+      assert.equal(late.moves, 2)
+      assert.deepEqual(late.board, black.board)
+      assert.deepEqual(late.clock, { white: 0, black: black.clock.black, startedAt: null })
+      assert.equal(late.guest.losses, joined.guest.losses + 1)
+      samePosition((await alice(path + '/leave', {})).room, late)
+      assert.equal((await bob('/me')).room, null)
+      assert.equal((await alice('/me')).room, null)
+    },
+  )
+
+  await t.test(
+    'time per turn resets, unattended clocks expire once and reconnect reports both ratings',
+    async () => {
+      const { room } = await alice('/rooms', { ...open, mode: 'timed' })
+      const path = '/rooms/' + room.code
+      const lobby = (await anon('/rooms')).rooms[0]
+      assert.equal(lobby.mode, 'timed')
+      assert.equal(lobby.seconds, 30)
+      const joined = (await bob(path + '/join', {})).room
+      await elapse(room.code, 20000)
+      const moved = (await alice(path + '/move', { cell: 0, moves: 0 })).room
+      assert.equal(moved.clock.white, 30000)
+      assert.equal(moved.clock.black, 30000)
+      assert.ok(moved.clock.startedAt >= joined.clock.startedAt)
+      await migrate(pool)
+      await expireRooms(pool)
+      samePosition((await bob('/me')).room, moved)
+      await elapse(room.code, 31000)
+      await Promise.all([expireRooms(pool), expireRooms(pool), expireRooms(pool)])
+      const {
+        rows: [result],
+      } = await pool.query('SELECT status,winner,reason FROM rooms WHERE code=$1', [room.code])
+      assert.deepEqual(result, { status: 'finished', winner: 'white', reason: 'timeout' })
+      const host = await alice('/me'),
+        guest = await bob('/me')
+      assert.equal(host.room.clock.startedAt, null)
+      assert.equal(host.room.clock.black, 0)
+      assert.equal(guest.room.code, room.code)
+      assert.equal(guest.user.losses, joined.guest.losses + 1)
+      assert.equal(host.user.wins, joined.host.wins + 1)
+      assert.equal(host.user.rating, joined.host.rating + host.room.hostDelta)
+      assert.equal(guest.user.rating, joined.guest.rating - host.room.hostDelta)
+      assert.equal((await alice('/me')).room, null)
+      assert.equal((await bob('/me')).room, null)
+    },
+  )
+
+  await t.test('expiry competes safely with polling, resignations and stale moves', async () => {
+    const { room } = await alice('/rooms', { ...open, mode: 'timed', seconds: 15 })
+    const path = '/rooms/' + room.code
+    const joined = (await bob(path + '/join', {})).room
+    await elapse(room.code, 16000)
+    const [left, moved, polled, reconnected] = await Promise.all([
+      bob(path + '/leave', { status: 'playing' }),
+      alice(path + '/move', { cell: 2, moves: 0 }),
+      bob(path),
+      alice('/me'),
+      expireRooms(pool),
+    ])
+    for (const entry of [left, moved, polled, reconnected]) {
+      if (!entry.room) {
+        assert.equal(entry, reconnected)
+        continue
+      }
+      assert.equal(entry.room.reason, 'timeout')
+      assert.equal(entry.room.winner, 'black')
+      assert.equal(entry.room.moves, 0)
+      assert.equal(entry.room.host.losses, joined.host.losses + 1)
+      assert.equal(entry.room.guest.wins, joined.guest.wins + 1)
+    }
+  })
+
   await t.test('moderation revokes sessions and cancels games without changing Elo', async () => {
     const { users, total } = await root('/admin/users?q=bob&limit=1')
     assert.equal(total, 1)
     assert.equal(users[0].id, bobUser.id)
-    const { room } = await alice('/rooms', open)
+    const { room } = await alice('/rooms', { ...open, mode: 'timed', seconds: 60 })
     const route = '/rooms/' + room.code
     await bob(route + '/join', {})
     await root(bPath, { status: 'delete' }, 400, 'PATCH')
@@ -264,6 +438,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     await bob('/login', b, 403)
     const stopped: Room = (await alice(route)).room
     assert.equal(stopped.reason, 'moderation')
+    assert.equal(stopped.clock.startedAt, null)
     assert.equal(stopped.host.rating, room.host.rating)
     await root(bPath, { status: 'inactive' }, 200, 'PATCH')
     await bob('/login', b, 403)
@@ -282,17 +457,146 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     await anon('/login', { ...failedAccount, email: 'other@example.org' }, 401)
   })
 
+  await t.test('profile can change only the active player’s name and password', async () => {
+    const device = browser()
+    await device('/login', a)
+    const original = (await alice('/me')).user
+    await anon('/profile', { name: 'Другой' }, 401, 'PATCH')
+    for (const fields of [
+      {},
+      { name: ' ' },
+      { name: 'A' },
+      { name: 'игрок\n2' },
+      { name: 'а'.repeat(25) },
+      { name: null },
+      { admin: true },
+      { email: 'spoof@example.org' },
+      { name: 'Другой', id: adminUser.id },
+    ]) {
+      await alice('/profile', fields, 400, 'PATCH')
+    }
+    const rename = (await alice('/profile', { name: '   Алиса   ' }, 200, 'PATCH')).user
+    assert.deepEqual(rename, { ...original, name: 'Алиса' })
+    assert.deepEqual((await device('/me')).user, rename)
+    const newPassword = randomBytes(18).toString('hex')
+    for (const fields of [
+      { currentPassword: a.password },
+      { newPassword },
+      { currentPassword: a.password, newPassword: 'short' },
+      { currentPassword: a.password, newPassword: 'x'.repeat(129) },
+      { name: 'Другое имя', currentPassword: randomBytes(12).toString('hex'), newPassword },
+    ])
+      await alice('/profile', fields, 400, 'PATCH')
+    assert.deepEqual((await device('/me')).user, rename)
+    const next = (await alice('/profile', { currentPassword: a.password, newPassword }, 200, 'PATCH'))
+      .user
+    assert.deepEqual(next, rename)
+    assert.deepEqual((await alice('/me')).user, next)
+    assert.equal((await device('/me')).user, null)
+    await device('/profile', { name: 'Тест' }, 401, 'PATCH')
+    await device('/login', a, 401)
+    assert.deepEqual((await device('/login', { email: a.email, password: newPassword })).user, next)
+    const {
+      rows: [user],
+    } = await pool.query('SELECT password_hash,admin_bootstrap_hash FROM users WHERE id=$1', [
+      original.id,
+    ])
+    assert.ok(!user.password_hash.includes(newPassword))
+    assert.equal(user.admin_bootstrap_hash, null)
+    assert.equal((await root('/me')).user.name, adminUser.name)
+  })
+
+  await t.test('password update attempts share an account limit across sessions', async () => {
+    const first = browser(),
+      second = browser(),
+      credentials = signup('Limit')
+    await first('/register', credentials)
+    await second('/login', credentials)
+    const invalid = { currentPassword: '', newPassword: randomBytes(12).toString('hex') }
+    for (let n = 0; n < 8; n++) await (n % 2 ? first : second)('/profile', invalid, 400, 'PATCH')
+    await second('/profile', invalid, 429, 'PATCH')
+    assert.equal((await first('/profile', { name: 'Новое имя' }, 200, 'PATCH')).user.name, 'Новое имя')
+  })
+
+  await t.test('two devices cannot change the same password concurrently', async () => {
+    const first = browser(),
+      second = browser(),
+      credentials = signup('Concurrent')
+    await first('/register', credentials)
+    await second('/login', credentials)
+    const devices = [first, second]
+    const passwords = [randomBytes(12).toString('hex'), randomBytes(12).toString('hex')]
+    const edits = await Promise.all(
+      devices.map((device, index) =>
+        device(
+          '/profile',
+          {
+            currentPassword: credentials.password,
+            newPassword: passwords[index],
+            name: 'Игрок ' + index,
+          },
+          [200, 400, 401],
+          'PATCH',
+        ),
+      ),
+    )
+    const success = edits.findIndex((result) => result.user)
+    assert.equal(edits.filter((result) => result.user).length, 1)
+    assert.equal((await devices[success]('/me')).user.name, 'Игрок ' + success)
+    assert.equal((await devices[1 - success]('/me')).user, null)
+    await devices[1 - success]('/login', { ...credentials, password: passwords[1 - success] }, 401)
+    await devices[1 - success]('/login', { ...credentials, password: passwords[success] })
+  })
+
+  await t.test('legacy admin migration retains an unchanged environment and session', async () => {
+    await pool.query('ALTER TABLE users DROP COLUMN admin_bootstrap_hash')
+    await migrate(pool)
+    await bootstrapAdmin(pool, admin.email, admin.password)
+    assert.equal((await root('/me')).user.id, adminUser.id)
+  })
+
   await t.test(
-    'restarting is idempotent, rotating the bootstrap password revokes admin sessions',
+    'administrator profile survives restart, explicit environment rotation revokes all sessions',
     async () => {
+      const device = browser()
+      await device('/login', admin)
+      const newPassword = randomBytes(20).toString('hex')
+      const { user } = await root(
+        '/profile',
+        { name: 'Владелец', currentPassword: admin.password, newPassword },
+        200,
+        'PATCH',
+      )
+      assert.equal(user.admin, true)
+      assert.equal(user.id, adminUser.id)
+      assert.equal(user.name, 'Владелец')
+      assert.equal((await device('/me')).user, null)
+      const {
+        rows: [record],
+      } = await pool.query('SELECT password_hash,admin_bootstrap_hash FROM users WHERE admin')
+      assert.notEqual(record.password_hash, record.admin_bootstrap_hash)
+      for (const hash of Object.values(record) as string[]) {
+        assert.match(hash, /^[0-9a-f]{32}:[0-9a-f]{128}$/)
+        assert.ok(!hash.includes(newPassword) && !hash.includes(admin.password))
+      }
       await migrate(pool)
       await bootstrapAdmin(pool, admin.email, admin.password)
-      assert.equal((await root('/me')).user.id, adminUser.id)
-      const next = { ...admin, password: randomBytes(20).toString('hex') }
-      await bootstrapAdmin(pool, next.email, next.password)
+      assert.deepEqual((await root('/me')).user, user)
+      await device('/login', admin, 401)
+      assert.deepEqual(
+        (await device('/login', { email: admin.email, password: newPassword })).user,
+        user,
+      )
+      await device('/admin/users')
+      const rotated = { ...admin, password: randomBytes(20).toString('hex') }
+      await bootstrapAdmin(pool, rotated.email, rotated.password)
       assert.equal((await root('/me')).user, null)
+      assert.equal((await device('/me')).user, null)
       await root('/login', admin, 401)
-      assert.equal((await root('/login', next)).user.id, adminUser.id)
+      await root('/login', { email: admin.email, password: newPassword }, 401)
+      assert.deepEqual((await root('/login', rotated)).user, user)
+      await bootstrapAdmin(pool, rotated.email, rotated.password)
+      assert.deepEqual((await root('/me')).user, user)
     },
   )
 })
