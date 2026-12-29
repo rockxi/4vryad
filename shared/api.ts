@@ -16,6 +16,13 @@ export interface User extends Player {
   admin: boolean
 }
 
+export type LinkPreview = {
+  token: string
+  expiresAt: string
+  email: Player
+  telegram: Player
+}
+
 export type ProfileUpdate = {
   name?: string
   currentPassword?: string
@@ -66,6 +73,19 @@ export interface Api {
   'POST /api/register': { user: User } // { name, email, password }
   'POST /api/login': { user: User } // { email, password }
   'POST /api/auth/telegram': { user: User } // { initData: string }
+  'POST /api/auth/telegram/start': {
+    requestId: string
+    secret: string
+    number: string
+    expiresAt: string
+  }
+  'POST /api/auth/telegram/check': { user: User | null } // { requestId, secret }
+  'POST /api/auth/telegram/cancel': { ok: true } // { requestId, secret }
+  'POST /api/auth/telegram/info': { domain: string; number: string; expiresAt: string } // { initData }
+  'POST /api/auth/telegram/approve': { ok: true } // { initData, allow: boolean }
+  'POST /api/link/code': { code: string; expiresAt: string } // { initData }
+  'POST /api/link/preview': LinkPreview // { password, code, expectedId } or { initData, email, password }
+  'POST /api/link/confirm': { user: User } // { token, keep: 'email' | 'telegram' }
   'PATCH /api/profile': { user: User } // ProfileUpdate
   'POST /api/logout': { ok: true }
   'GET /api/leaderboard': { players: Player[] } // public, top 100

@@ -1,0 +1,49 @@
+.telegram-login {
+  gap: 14px;
+}
+.telegram-login p {
+  font-size: 15px;
+  line-height: 1.42;
+}
+.telegram-login a.primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border-radius: var(--radius, 14px);
+  text-decoration: none;
+}
+.telegram-login .muted[role='status'] {
+  text-align: center;
+  font-size: 14px;
+}
+.telegram-pair,
+.telegram-match {
+  display: grid;
+  align-items: center;
+  border-radius: var(--radius, 16px);
+  background: var(--pale);
+}
+.telegram-pair {
+  grid-template-columns: min(53%, 180px) minmax(0, 1fr);
+  padding: 6px;
+}
+.telegram-pair svg {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius, 12px);
+}
+.telegram-match {
+  text-align: center;
+  gap: 5px;
+  padding: 14px 6px;
+  font-size: 14px;
+  text-wrap: balance;
+}
+.telegram-number {
+  font: 780 clamp(25px, 8.2vw, 36px)/1.15 var(--pop);
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  padding-left: 0.1em;
+}

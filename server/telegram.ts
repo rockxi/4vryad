@@ -16,7 +16,7 @@ function displayName(firstName: unknown, username: unknown) {
 }
 
 // https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
-export function telegramIdentity(initData: unknown, token?: string) {
+export function telegramIdentity(initData: unknown, token?: string, maxAge = 3600) {
   if (!token) throw new HttpError(503, 'Вход через Telegram не настроен')
   if (typeof initData !== 'string' || !initData) {
     throw new HttpError(400, 'Откройте игру из Telegram')
@@ -42,7 +42,7 @@ export function telegramIdentity(initData: unknown, token?: string) {
   const issued = params.get('auth_date')
   if (!issued || !/^\d+$/.test(issued)) throw denied
   const age = Math.floor(Date.now() / 1000) - Number(issued)
-  if (age < -60 || age > 3600) throw denied
+  if (age < -60 || age > maxAge) throw denied
 
   let user
   try {
@@ -51,5 +51,9 @@ export function telegramIdentity(initData: unknown, token?: string) {
     throw denied
   }
   if (!Number.isSafeInteger(user?.id) || user.id <= 0 || user.is_bot) throw denied
-  return { id: user.id as number, name: displayName(user.first_name, user.username) }
+  return {
+    id: user.id as number,
+    name: displayName(user.first_name, user.username),
+    start: params.get('start_param'),
+  }
 }

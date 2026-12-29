@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
@@ -53,9 +53,14 @@ import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from 
 import './themes.css'
 import './social.css'
 
+const TelegramApproval = lazy(() =>
+  import('./TelegramLogin').then((m) => ({ default: m.TelegramApproval })),
+)
+
 const titles = {
   modes: 'Режим игры',
   auth: 'Аккаунт «4 в ряд 3D»',
+  approve: 'Вход на сайт',
   profile: 'Мой профиль',
   admin: 'Пользователи',
   rating: 'Рейтинг игроков',
@@ -83,6 +88,7 @@ function App() {
   const [offline, setOffline] = useState(false)
   const [notice, notify] = useState('')
   const [modal, open] = useState<DialogName | null>(null)
+  const [startLink, setStartLink] = useState(false)
   const [pending, setPending] = useState('')
   const [inviteCode, setInviteCode] = useState(invitation)
   const [online, setOnline] = useState(!!invitation)
@@ -128,6 +134,7 @@ function App() {
     !settings
   const look = (type: 'reset' | 'top') => setView((v) => ({ id: v.id + 1, type }))
   const close = () => {
+    setStartLink(false)
     setInviteCode('')
     setPending('')
     open(null)
@@ -345,11 +352,15 @@ function App() {
       } else if (afterLogin) {
         close()
         if (pending) await enter(pending, true)
+      } else if (telegramUser && telegramRoom === 'link') {
+        setStartLink(true)
+        open('profile')
       } else if (/^[a-z0-9]{6}$/i.test(watchLink) && !inviteCode && (!local || local.winner)) {
         await watch(watchLink.toUpperCase())
       } else if (inviteCode) {
         open('rooms')
       }
+      if (telegramUser && telegramRoom && /^login_[a-f0-9]{32}$/.test(telegramRoom)) open('approve')
     } catch (error) {
       showError(error)
     } finally {
@@ -709,10 +720,23 @@ function App() {
                   <Auth onSuccess={() => void me(true)} />
                 </>
               )}
+              {modal === 'approve' && (
+                <Suspense fallback={<p role="status">Проверяем запрос на вход…</p>}>
+                  <TelegramApproval onClose={close} />
+                </Suspense>
+              )}
               {modal === 'profile' && user && (
                 <Profile
                   user={user}
-                  onChange={setUser}
+                  startLink={startLink}
+                  onChange={(updated) => {
+                    if (updated.id !== user.id && room && !watching) {
+                      setRoom(null)
+                      setChatOpen(false)
+                      expand(false)
+                    }
+                    setUser(updated)
+                  }}
                   onAdmin={() => open('admin')}
                   onLogout={() => void request('/api/logout', {}).then(signedOut).catch(showError)}
                 />

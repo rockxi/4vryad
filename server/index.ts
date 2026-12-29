@@ -4,6 +4,7 @@ import { createApp } from './app.ts'
 import { expireRooms } from './rooms.ts'
 import { migrate } from './db.ts'
 import { purgeChat } from './chat.ts'
+import { purgeLinks } from './links.ts'
 
 const pool = new Pool({ connectionTimeoutMillis: 5000, statement_timeout: 10000 })
 pool.on('error', (err) => console.error('PostgreSQL pool error', err.name))
@@ -37,12 +38,18 @@ async function main() {
   }
   void tick()
   const interval = setInterval(tick, 1000)
-  const cleanChat = () => purgeChat(pool).catch(() => console.error('Chat cleanup failed'))
-  void cleanChat()
-  const chatInterval = setInterval(cleanChat, 15 * 60 * 1000)
+  function cleanup() {
+    void purgeChat(pool).catch(() => console.error('Chat cleanup failed'))
+    void purgeLinks(pool).catch(() => console.error('Link cleanup failed'))
+    void pool
+      .query('DELETE FROM telegram_logins WHERE expires_at<=now()')
+      .catch(() => console.error('Login cleanup failed'))
+  }
+  cleanup()
+  const cleanupInterval = setInterval(cleanup, 15 * 60 * 1000)
   const stop = () => {
     clearInterval(interval)
-    clearInterval(chatInterval)
+    clearInterval(cleanupInterval)
     server.close(() => void pool.end())
   }
   process.once('SIGTERM', stop)

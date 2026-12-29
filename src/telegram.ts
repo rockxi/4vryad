@@ -29,7 +29,14 @@ const inTelegram =
   !!native.Telegram?.WebApp?.initData
 const initData = inTelegram && (hash.get('tgWebAppData') || native.Telegram?.WebApp?.initData)
 export const miniApp = inTelegram && (params.get('tg') === '1' || !!initData)
-export const telegramRoom = miniApp ? hash.get('tgWebAppStartParam') : null
+export const telegramRoom = miniApp
+  ? (hash.get('tgWebAppStartParam') ?? new URLSearchParams(initData || '').get('start_param'))
+  : null
+
+export function telegramProof(): string {
+  if (!initData) throw Error('Закройте игру и снова откройте её через @vryad4_bot')
+  return initData
+}
 
 export async function signInTelegram() {
   if (!initData) return null

@@ -16,19 +16,20 @@ CREATE TABLE IF NOT EXISTS users (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_bootstrap_hash text;
 UPDATE users SET admin_bootstrap_hash=password_hash WHERE admin AND admin_bootstrap_hash IS NULL;
 
--- A Telegram identity is independent of all password accounts, including
--- the administrator. Existing users keep their credentials and UUIDs.
+-- Credentials can coexist only after an explicit link. Never match on names.
 ALTER TABLE users
   ALTER COLUMN email DROP NOT NULL,
   ALTER COLUMN password_hash DROP NOT NULL,
   ADD COLUMN IF NOT EXISTS telegram_id bigint UNIQUE;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='users'::regclass AND conname='users_auth_method') THEN
-    ALTER TABLE users ADD CONSTRAINT users_auth_method CHECK (
-      (telegram_id IS NULL AND email IS NOT NULL AND password_hash IS NOT NULL)
-      OR
-      (telegram_id IS NOT NULL AND telegram_id > 0 AND email IS NULL AND password_hash IS NULL AND NOT admin)
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='users'::regclass AND conname='users_auth_methods') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_auth_method;
+    ALTER TABLE users ADD CONSTRAINT users_auth_methods CHECK (
+      (email IS NULL) = (password_hash IS NULL)
+      AND (email IS NOT NULL OR telegram_id IS NOT NULL)
+      AND (telegram_id IS NULL OR telegram_id > 0)
+      AND (NOT admin OR email IS NOT NULL)
     );
   END IF;
 END $$;
@@ -43,6 +44,55 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expiration ON sessions (expires_at);
+
+-- Before linking, only Telegram-only players had Mini App sessions.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='sessions'::regclass AND attname='via_telegram' AND NOT attisdropped) THEN
+    ALTER TABLE sessions ADD COLUMN via_telegram boolean NOT NULL DEFAULT false;
+    UPDATE sessions SET via_telegram=true FROM users WHERE users.id=sessions.user_id AND users.email IS NULL;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='sessions'::regclass AND attname='in_mini_app' AND NOT attisdropped) THEN
+    ALTER TABLE sessions ADD COLUMN in_mini_app boolean NOT NULL DEFAULT false;
+    UPDATE sessions SET in_mini_app=true WHERE via_telegram;
+  END IF;
+END $$;
+
+-- Only the original browser has the secret. The public request id is
+-- carried through Telegram's signed start_param to a separate Mini App.
+CREATE TABLE IF NOT EXISTS telegram_logins (
+  request_id text PRIMARY KEY,
+  secret_digest text NOT NULL,
+  origin text NOT NULL,
+  number text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  declined boolean NOT NULL DEFAULT false,
+  approved_session text REFERENCES sessions ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS telegram_logins_session ON telegram_logins(approved_session);
+CREATE INDEX IF NOT EXISTS telegram_logins_expiration ON telegram_logins(expires_at);
+
+-- Keep only digests. Revoking either session also revokes its pending proofs.
+CREATE TABLE IF NOT EXISTS account_link_codes (
+  digest text PRIMARY KEY,
+  user_id uuid UNIQUE NOT NULL REFERENCES users ON DELETE CASCADE,
+  session_digest text NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS link_codes_session ON account_link_codes(session_digest);
+CREATE TABLE IF NOT EXISTS account_links (
+  digest text PRIMARY KEY,
+  session_digest text UNIQUE NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  telegram_session text NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  email_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  tg_user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  snapshot text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  CHECK (email_id <> tg_user_id)
+);
+CREATE INDEX IF NOT EXISTS links_telegram_session ON account_links(telegram_session);
+CREATE INDEX IF NOT EXISTS links_email_user ON account_links(email_id);
+CREATE INDEX IF NOT EXISTS links_telegram_user ON account_links(tg_user_id);
 
 CREATE TABLE IF NOT EXISTS rooms (
   code text PRIMARY KEY,

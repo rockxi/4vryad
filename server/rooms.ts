@@ -54,7 +54,13 @@ function checkParticipant(room: Room, id: string) {
     throw new HttpError(403, 'Доступно только участникам партии')
 }
 
-async function ensureFree(db: DB, id: string) {
+async function ensureFree(db: PoolClient, id: string, session: string) {
+  // A profile link may have revoked the requesting session while we waited for the player lock.
+  const live = await db.query(
+    'SELECT 1 FROM sessions WHERE user_id=$1 AND digest=$2 AND expires_at>clock_timestamp() FOR SHARE',
+    [id, session],
+  )
+  if (!live.rowCount) throw new HttpError(401, 'Войдите в аккаунт заново')
   const result = await db.query(`SELECT 1 FROM rooms r WHERE ${active}`, [id])
   if (result.rowCount) throw new HttpError(409, 'Сначала завершите текущую партию')
   await db.query('DELETE FROM unseen_timeout WHERE user_id=$1', [id])
@@ -74,6 +80,7 @@ async function lockPlayers(db: PoolClient, ids: string[]) {
 async function createRoom(
   db: PoolClient,
   id: string,
+  session: string,
   hostColor: Color,
   isPrivate: boolean,
   tc: TimeControl,
@@ -82,7 +89,7 @@ async function createRoom(
     throw new HttpError(400, 'Выберите цвет и тип комнаты')
   }
   await lockPlayers(db, [id])
-  await ensureFree(db, id)
+  await ensureFree(db, id, session)
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('')
     const result = await db.query(
@@ -104,12 +111,12 @@ async function createRoom(
   throw new HttpError(503, 'Попробуйте создать комнату ещё раз')
 }
 
-async function joinRoom(db: PoolClient, code: string, id: string) {
+async function joinRoom(db: PoolClient, code: string, id: string, session: string) {
   const before = await readRoom(db, code)
   if (before.status !== 'waiting') throw new HttpError(409, 'Эта комната уже закрыта')
   if (before.host.id === id) throw new HttpError(409, 'Вы уже в этой комнате')
   await lockPlayers(db, [before.host.id, id])
-  await ensureFree(db, id)
+  await ensureFree(db, id, session)
   const joined = await db.query(
     "UPDATE rooms SET guest_id=$1, status='playing', clock=$3 WHERE code=$2 AND status='waiting'",
     [id, code, initialClock(before, Date.now())],
@@ -320,7 +327,11 @@ export function registerRooms(app: Express, pool: Pool) {
       if (error instanceof RangeError) throw new HttpError(400, error.message)
       throw error
     }
-    res.json({ room: await transaction(pool, (db) => createRoom(db, id, hostColor, isPrivate, tc)) })
+    res.json({
+      room: await transaction(pool, (db) =>
+        createRoom(db, id, res.locals.sessionKey, hostColor, isPrivate, tc),
+      ),
+    })
   })
 
   app.get('/api/rooms/:code/preview', async (req, res) => {
@@ -348,7 +359,7 @@ export function registerRooms(app: Express, pool: Pool) {
   app.post('/api/rooms/:code/join', async (req, res) => {
     const id = userId(res)
     const code = roomCode(req.params.code)
-    res.json({ room: await transaction(pool, (db) => joinRoom(db, code, id)) })
+    res.json({ room: await transaction(pool, (db) => joinRoom(db, code, id, res.locals.sessionKey)) })
   })
 
   app.post('/api/rooms/:code/move', async (req, res) => {

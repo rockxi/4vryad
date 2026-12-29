@@ -1,0 +1,115 @@
+.link-profiles,
+.link-profiles .stack {
+  gap: 13px;
+}
+.link-profiles p {
+  font-size: 14px;
+  line-height: 1.42;
+}
+.link-profiles p strong {
+  color: var(--ink);
+}
+.link-profiles p a {
+  color: var(--blue);
+  text-underline-offset: 3px;
+}
+.link-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--radius, 14px);
+  text-decoration: none;
+  font-weight: 800;
+}
+.link-profiles .plain {
+  min-height: 44px;
+  font-size: 15px;
+}
+.link-code {
+  padding: 14px 4px;
+  border-radius: var(--radius, 14px);
+  background: var(--pale);
+  text-align: center;
+  font-weight: 800;
+  font-size: clamp(21px, 7vw, 30px);
+  letter-spacing: 0.12em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.link-choices {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.account .link-choice {
+  padding: 10px 14px;
+  gap: 4px;
+  border: 2px solid var(--stroke, #d8e5f4);
+  border-radius: var(--radius, 15px);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.link-choice:has(:checked) {
+  background: var(--tint, var(--pale));
+  border-color: var(--blue);
+}
+.link-choice:has(:focus-visible) {
+  outline: 3px solid #ff9800;
+  outline-offset: 2px;
+}
+.link-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+  font-size: 14px;
+}
+.link-source input[type='radio'] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0 0 0 auto;
+  cursor: pointer;
+  accent-color: var(--blue);
+}
+.link-choice strong {
+  font-size: 18px;
+}
+.link-stats {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.link-stats b {
+  display: block;
+  color: var(--ink);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 400px) {
+  .link-profiles .stack {
+    gap: 11px;
+  }
+  .link-profiles .stack > .secondary {
+    padding-inline: 8px;
+    font-size: 15px;
+  }
+  .account .link-choice {
+    padding-inline: 10px;
+  }
+  .link-profiles .profile-actions {
+    gap: 8px;
+    grid-template-columns: 1fr 2fr;
+  }
+  .link-profiles .profile-actions button {
+    font-size: 15px;
+  }
+}

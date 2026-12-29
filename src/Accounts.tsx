@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   CaretLeftIcon,
   CaretRightIcon,
@@ -6,6 +6,7 @@ import {
   EyeIcon,
   EyeSlashIcon,
   KeyIcon,
+  LinkSimpleIcon,
   MagnifyingGlassIcon,
   PencilSimpleIcon,
   ShieldCheckIcon,
@@ -16,14 +17,19 @@ import {
 } from '@phosphor-icons/react'
 import type { Api, ManagedUser, ProfileUpdate, Status, User } from '../shared/api.ts'
 import { request } from './api.ts'
+import { miniApp } from './telegram'
 import './accounts.css'
 import './profile.css'
+
+const TelegramLogin = lazy(() => import('./TelegramLogin').then((m) => ({ default: m.TelegramLogin })))
+const LinkProfiles = lazy(() => import('./LinkProfiles').then((m) => ({ default: m.LinkProfiles })))
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось связаться с сервером'
 }
 
 export function Auth({ onSuccess }: { onSuccess: () => void }) {
+  const [telegram, setTelegram] = useState(false)
   const [register, setRegister] = useState(false)
   const [visible, setVisible] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -51,6 +57,12 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
     }
   }
 
+  if (telegram)
+    return (
+      <Suspense fallback={<p role="status">Открываем вход через Telegram…</p>}>
+        <TelegramLogin onSuccess={onSuccess} onBack={() => setTelegram(false)} />
+      </Suspense>
+    )
   return (
     <div className="stack account">
       <div className="segments">
@@ -61,6 +73,12 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
           Регистрация
         </button>
       </div>
+      {!miniApp && (
+        <button type="button" className="secondary" disabled={busy} onClick={() => setTelegram(true)}>
+          <TelegramLogoIcon weight="fill" size={21} aria-hidden="true" />
+          Войти через Telegram
+        </button>
+      )}
       <form
         className="stack"
         method="post"
@@ -146,27 +164,36 @@ export function Auth({ onSuccess }: { onSuccess: () => void }) {
 }
 
 function AccountLogin({ user }: { user: User }) {
-  if (!user.telegram) return <div className="muted">{user.email}</div>
   return (
-    <div className="muted account-telegram">
-      <TelegramLogoIcon weight="fill" size={17} aria-hidden="true" />
-      Вход через Telegram
-    </div>
+    <>
+      {user.email && <div className="muted">{user.email}</div>}
+      {user.telegram && (
+        <div className="muted account-telegram">
+          <TelegramLogoIcon weight="fill" size={17} aria-hidden="true" />
+          Вход через Telegram
+        </div>
+      )}
+    </>
   )
 }
 
 export function Profile({
   user,
+  startLink,
   onChange,
   onAdmin,
   onLogout,
 }: {
   user: User
+  startLink?: boolean
   onChange: (user: User) => void
   onAdmin: () => void
   onLogout: () => void
 }) {
-  const [editing, setEditing] = useState<'name' | 'password' | null>(null)
+  const canLink = !user.email || !user.telegram
+  const [editing, setEditing] = useState<'name' | 'password' | 'link' | null>(
+    startLink && canLink ? 'link' : null,
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -179,7 +206,7 @@ export function Profile({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!editing || busy) return
+    if (!editing || editing === 'link' || busy) return
     const fields = new FormData(event.currentTarget)
     const name = String(fields.get('name') ?? '').trim()
     const newPassword = String(fields.get('newPassword') ?? '')
@@ -207,6 +234,23 @@ export function Profile({
     } finally {
       setBusy(false)
     }
+  }
+
+  if (editing === 'link') {
+    return (
+      <Suspense fallback={<p role="status">Загружаем настройки профиля…</p>}>
+        <LinkProfiles
+          user={user}
+          fromSite={startLink}
+          onCancel={() => edit(null)}
+          onLinked={(linked) => {
+            onChange(linked)
+            setEditing(null)
+            setNotice('Профили связаны. Теперь можно входить по почте и через Telegram.')
+          }}
+        />
+      </Suspense>
+    )
   }
 
   return (
@@ -302,10 +346,16 @@ export function Profile({
               <PencilSimpleIcon size={19} weight="bold" />
               Изменить имя
             </button>
-            {!user.telegram && (
+            {user.email && (
               <button className="plain" onClick={() => edit('password')}>
                 <KeyIcon size={19} weight="bold" />
                 Сменить пароль
+              </button>
+            )}
+            {canLink && (
+              <button className="plain profile-link" onClick={() => edit('link')}>
+                <LinkSimpleIcon size={19} weight="bold" />
+                {user.telegram ? 'Связать с почтой' : 'Связать с Telegram'}
               </button>
             )}
           </div>

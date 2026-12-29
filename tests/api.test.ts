@@ -22,7 +22,11 @@ const skip = enabled ? false : 'Run as a non-root user with PostgreSQL 14+ initd
 // Simulates the sending side with an ephemeral bot token. The wire order differs
 // from the order of the signed fields, and includes the optional signature.
 const telegramToken = '123456789:' + randomBytes(24).toString('base64url')
-function telegramLaunch(user: unknown, authDate = String(Math.floor(Date.now() / 1000))) {
+function telegramLaunch(
+  user: unknown,
+  authDate = String(Math.floor(Date.now() / 1000)),
+  startParam?: string,
+) {
   const fields = {
     user: JSON.stringify(user),
     signature: 'fixture_signature-ya',
@@ -33,11 +37,14 @@ function telegramLaunch(user: unknown, authDate = String(Math.floor(Date.now() /
     'auth_date=' + authDate,
     'query_id=' + fields.query_id,
     'signature=' + fields.signature,
+    ...(startParam === undefined ? [] : ['start_param=' + startParam]),
     'user=' + fields.user,
   ].join('\n')
   const key = createHmac('sha256', 'WebAppData').update(telegramToken).digest()
   const hash = createHmac('sha256', key).update(message).digest('hex')
-  return { initData: new URLSearchParams({ ...fields, hash }).toString() }
+  const params = new URLSearchParams({ ...fields, hash })
+  if (startParam !== undefined) params.set('start_param', startParam)
+  return { initData: params.toString() }
 }
 
 test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
@@ -89,7 +96,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     )
   }
 
-  function browser(base = url, observeCookies?: (headers: string[]) => void) {
+  function browser(base = url, observeCookies?: (headers: string[]) => void, source = origin) {
     let cookie = ''
     return async (
       path: string,
@@ -99,7 +106,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     ) => {
       const response = await fetch(base + path, {
         method,
-        headers: { origin, cookie, 'Content-Type': 'application/json' },
+        headers: { origin: source, cookie, 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
       })
       const raw = await response.text()
@@ -634,6 +641,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
   const launch = telegramLaunch(person)
   await t.test('upgrading old email accounts keeps credentials and Telegram is opt-in', async () => {
     await anon(telegramPath, launch, 503)
+    await anon(telegramPath + '/start', {}, 503)
     await pool.query(
       'ALTER TABLE users DROP COLUMN telegram_id, ALTER COLUMN email SET NOT NULL, ALTER COLUMN password_hash SET NOT NULL',
     )
@@ -646,15 +654,18 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     })
   })
 
-  const telegramServer = createApp(pool, { production: true, origin, telegramToken }).listen(
-    0,
-    '127.0.0.1',
-  )
-  await once(telegramServer, 'listening')
-  t.after(() => {
-    telegramServer.close()
-  })
-  const telegramUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}/api`
+  async function startTelegramServer() {
+    const server = createApp(pool, { production: true, origin, alternateOrigin, telegramToken }).listen(
+      0,
+      '127.0.0.1',
+    )
+    await once(server, 'listening')
+    t.after(() => {
+      server.close()
+    })
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`
+  }
+  const telegramUrl = await startTelegramServer()
   const sessions = async (id: string) =>
     (await pool.query('SELECT digest FROM sessions WHERE user_id=$1', [id])).rows
 
@@ -1076,4 +1087,328 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       await anon(privatePath + '/watch', undefined, 404)
     },
   )
+
+  async function linkPair(n: number) {
+    const mail = browser(telegramUrl)
+    const mini = browser(telegramUrl)
+    const registration = signup('LinkMail' + n)
+    const credentials = { email: registration.email, password: registration.password }
+    const person = { id: 6_000_000_000 + n, first_name: 'LinkTG' + n }
+    const proof = telegramLaunch(person)
+    const { user: email } = await mail('/register', registration)
+    const { user: telegram } = await mini(telegramPath, proof)
+    return { mail, mini, credentials, person, proof, email, telegram }
+  }
+
+  await t.test('legacy sessions retain their sign-in method when linking is enabled', async () => {
+    const { mail, mini, proof, email, telegram } = await linkPair(0)
+    await pool.query(`ALTER TABLE sessions DROP COLUMN via_telegram, DROP COLUMN in_mini_app;
+      ALTER TABLE users DROP CONSTRAINT users_auth_methods,
+      ADD CONSTRAINT users_auth_method CHECK ((telegram_id IS NULL) <> (email IS NULL))`)
+    await migrate(pool)
+    await migrate(pool)
+    assert.deepEqual((await mail('/me')).user, email)
+    assert.deepEqual((await mini('/me')).user, telegram)
+    await mail('/link/code', proof, 403)
+    await mini('/link/code', proof)
+  })
+
+  await t.test('linking requires fresh Telegram proof and unexpired challenges', async () => {
+    const { mail, mini, credentials, person, proof, email, telegram } = await linkPair(1)
+    const { password } = credentials
+    const stale = telegramLaunch(person, String(Math.floor(Date.now() / 1000) - 1800))
+    await browser(telegramUrl)('/link/code', proof, 401)
+    await mail('/link/code', proof, 403)
+    await mini('/link/code', stale, 401)
+    await mini('/link/code', launch, 403)
+    await mini('/link/preview', { ...launch, ...credentials }, 403)
+    await mini('/link/preview', { ...proof, ...credentials, password: 'incorrect' }, 401)
+    await mail('/link/preview', { password, code: '123', expectedId: email.id }, 400)
+
+    const { code, expiresAt } = await mini('/link/code', proof)
+    assert.match(code, /^\d{12}$/)
+    assert.ok(Date.parse(expiresAt) > Date.now())
+    await mail('/link/preview', { code, password: 'incorrect', expectedId: email.id }, 401)
+    const codes = await pool.query(
+      "UPDATE account_link_codes SET expires_at=now()-interval '1 second' WHERE user_id=$1 RETURNING digest",
+      [telegram.id],
+    )
+    assert.equal(codes.rowCount, 1)
+    assert.notEqual(codes.rows[0].digest, code)
+    await mail('/link/preview', { code, password, expectedId: email.id }, 409)
+
+    const preview = await mini('/link/preview', { ...proof, ...credentials })
+    assert.ok(Date.parse(preview.expiresAt) > Date.now())
+    assert.match(preview.token, /^[0-9a-f]{64}$/)
+    const links = await pool.query(
+      "UPDATE account_links SET expires_at=now()-interval '1 second' WHERE email_id=$1 RETURNING digest",
+      [email.id],
+    )
+    assert.equal(links.rowCount, 1)
+    assert.notEqual(links.rows[0].digest, preview.token)
+    await mini('/link/confirm', { token: preview.token, keep: 'telegram' }, 409)
+    assert.deepEqual((await mail('/me')).user, email)
+    assert.deepEqual((await mini('/me')).user, telegram)
+  })
+
+  await t.test(
+    'a single-use code binds the choice to one email session and preserves the selected stats',
+    async () => {
+      const { mail, mini, credentials, proof, email, telegram } = await linkPair(2)
+      const other = browser(telegramUrl)
+      await other('/login', credentials)
+      const { room } = await mail('/rooms', hidden)
+      const path = '/rooms/' + room.code
+      await mini(path + '/join', {})
+      const { room: finished } = await mini(path + '/leave', {})
+      const previous = await sessions(email.id)
+      const { code } = await mini('/link/code', proof)
+      await mail('/link/preview', { code, password: credentials.password, expectedId: telegram.id }, 409)
+      const devices = [mail, other]
+      const results = await Promise.all(
+        devices.map((client) =>
+          client(
+            '/link/preview',
+            { code, password: credentials.password, expectedId: email.id },
+            [200, 409],
+          ),
+        ),
+      )
+      assert.equal(results.filter((result) => result.error).length, 1)
+      const index = results.findIndex((result) => result.token)
+      const preview = results[index]
+      assert.deepEqual(preview.email, finished.host)
+      assert.deepEqual(preview.telegram, finished.guest)
+      const { token } = preview
+      const confirm = { token, keep: 'email' }
+      const active = devices[index]
+      const second = devices[1 - index]
+      await second('/link/confirm', confirm, 409)
+      await active('/link/confirm', { token }, 400)
+      await active('/link/confirm', { token, keep: 'both' }, 400)
+      const { user } = await active('/link/confirm', confirm)
+      assert.deepEqual(user, { ...email, ...finished.host, telegram: true })
+      assert.deepEqual((await active('/me')).user, user)
+      assert.equal((await second('/me')).user, null)
+      assert.equal((await mini('/me')).user, null)
+      const current = await sessions(user.id)
+      assert.equal(current.length, 1)
+      assert.ok(previous.every((s) => s.digest !== current[0].digest))
+      assert.equal((await pool.query('SELECT 1 FROM users WHERE id=$1', [telegram.id])).rowCount, 0)
+      await active('/link/confirm', confirm, 409)
+      assert.deepEqual((await mini(telegramPath, proof)).user, user)
+      assert.deepEqual((await second('/login', credentials)).user, user)
+    },
+  )
+
+  await t.test('linking rechecks pending rooms, changes in Elo and account moderation', async () => {
+    const { mail, mini, credentials, proof, email } = await linkPair(3)
+    const body = { ...proof, ...credentials }
+    const { token } = await mini('/link/preview', body)
+    const { room } = await mail('/rooms', open)
+    const path = '/rooms/' + room.code
+    await mini('/link/confirm', { token, keep: 'email' }, 409)
+    await mini('/link/preview', body, 409)
+    await mini(path + '/join', {})
+    await mini('/link/preview', body, 409)
+    await mail(path + '/leave', {})
+    await mini('/link/confirm', { token, keep: 'email' }, 409)
+    await root('/admin/users/' + email.id, { status: 'inactive' }, 200, 'PATCH')
+    await mini('/link/preview', body, 403)
+  })
+
+  await t.test('replacing a code or logging out of Telegram revokes outstanding proofs', async () => {
+    const { mail, mini, proof, credentials, email } = await linkPair(5)
+    const { password } = credentials
+    const old = await mini('/link/code', proof)
+    const { code } = await mini('/link/code', proof)
+    await mail('/link/preview', { code: old.code, password, expectedId: email.id }, 409)
+    const { token } = await mail('/link/preview', { code, password, expectedId: email.id })
+    await mini('/logout', {})
+    await mail('/link/confirm', { token, keep: 'email' }, 409)
+    assert.deepEqual((await mail('/me')).user, email)
+  })
+
+  await t.test(
+    'concurrent confirmations keep Telegram once and transfer email games, chat and mentions',
+    async () => {
+      const { mail, mini, credentials, proof, email, telegram } = await linkPair(4)
+      const { request: rival } = await chatPlayer('LinkRival')
+      const { room: first } = await mini('/rooms', hidden)
+      await rival('/rooms/' + first.code + '/join', {})
+      const { room: finished } = await mini('/rooms/' + first.code + '/leave', {})
+      const body = { ...proof, ...credentials }
+      const stale = await mini('/link/preview', body)
+      const { room } = await mail('/rooms', hidden)
+      const path = '/rooms/' + room.code
+      await rival(path + '/join', {})
+      const { message } = await mail(path + '/chat', { text: 'Привет!' })
+      await rival(path + '/leave', {})
+      await mini('/link/confirm', { token: stale.token, keep: 'telegram' }, 409)
+      const single = (await rival('/chat', { text: '@' + email.name })).message
+      const both = (await rival('/chat', { text: '@' + email.name + ' @' + telegram.name })).message
+      assert.equal(both.mentions.length, 2)
+      const { token } = await mini('/link/preview', body)
+      const results = await Promise.all(
+        [0, 1].map(() => mini('/link/confirm', { token, keep: 'telegram' }, [200, 401, 409])),
+      )
+      assert.equal(results.filter((result) => result.error).length, 1)
+      const { user } = results.find((result) => result.user)
+      assert.deepEqual(user, { ...telegram, ...finished.host, email: email.email })
+      assert.deepEqual((await mini('/me')).user, user)
+      assert.equal((await mail('/me')).user, null)
+      assert.equal((await sessions(user.id)).length, 1)
+      assert.deepEqual((await mail('/login', credentials)).user, user)
+      assert.deepEqual((await browser(telegramUrl)(telegramPath, proof)).user, user)
+      assert.equal((await mini(path)).room.host.id, user.id)
+      const [saved] = await feed(mail, path + '/chat')
+      assert.equal(saved.id, message.id)
+      assert.equal(saved.author.id, user.id)
+      const messages = await feed()
+      assert.deepEqual(messages.find((m) => m.id === single.id)?.mentions, [
+        { id: user.id, name: email.name },
+      ])
+      assert.deepEqual(
+        messages.find((m) => m.id === both.id)?.mentions.map((m) => m.id),
+        [user.id],
+      )
+    },
+  )
+
+  // Give website login its own IP rate limits, independent of the Telegram sign-in tests.
+  const loginUrl = await startTelegramServer()
+  const check = telegramPath + '/check'
+  const info = telegramPath + '/info'
+  const approve = telegramPath + '/approve'
+  const cancel = telegramPath + '/cancel'
+  async function webLogin(web: ReturnType<typeof browser>, identity: unknown = person) {
+    const { requestId, secret, number, expiresAt } = await web(telegramPath + '/start', {})
+    const proof = telegramLaunch(identity, undefined, 'login_' + requestId)
+    return { request: { requestId, secret }, number, expiresAt, proof }
+  }
+
+  await t.test(
+    'website Telegram sign-in is bound to its origin and secret and can be used once',
+    async () => {
+      const cookies: string[] = []
+      const web = browser(loginUrl, (headers) => cookies.push(...headers), alternateOrigin)
+      const mini = browser(loginUrl)
+      const other = browser(loginUrl)
+      const { request, number, expiresAt, proof } = await webLogin(web)
+      assert.match(request.requestId, /^[0-9a-f]{32}$/)
+      assert.match(request.secret, /^[0-9a-f]{64}$/)
+      assert.match(number, /^\d{4}$/)
+      const lifetime = Date.parse(expiresAt) - Date.now()
+      assert.ok(lifetime > 240_000 && lifetime <= 300_000)
+      const stored = await pool.query('SELECT secret_digest FROM telegram_logins WHERE request_id=$1', [
+        request.requestId,
+      ])
+      assert.notEqual(stored.rows[0].secret_digest, request.secret)
+      await web(check, { ...request, secret: number }, 400)
+      assert.deepEqual(await web(check, request), { user: null })
+      assert.equal(cookies.length, 0)
+      const { user } = await mini(telegramPath, proof)
+      assert.deepEqual(await mini(info, proof), {
+        domain: new URL(alternateOrigin).hostname,
+        number,
+        expiresAt,
+      })
+      assert.deepEqual(await mini(approve, { ...proof, allow: true }), { ok: true })
+      await other(check, request, 409)
+      await web(check, { ...request, secret: randomBytes(32).toString('hex') }, 409)
+      const polls = await Promise.all([0, 1].map(() => web(check, request, [200, 409])))
+      assert.equal(polls.filter((result) => result.error).length, 1)
+      assert.deepEqual(
+        polls.find((result) => result.user),
+        { user },
+      )
+      assert.equal(cookies.length, 1)
+      assert.match(cookies[0], /SameSite=Lax/)
+      assert.deepEqual((await web('/me')).user, user)
+      await web('/link/code', proof, 403)
+      await web(info, proof, 403)
+      await web(telegramPath + '/start', {}, 409)
+      await browser(loginUrl, undefined, alternateOrigin)(check, request, 409)
+      await mini(approve, { ...proof, allow: true }, 409)
+    },
+  )
+
+  await t.test('only the signed Telegram launch can approve or decline a website login', async () => {
+    const web = browser(loginUrl)
+    const mini = browser(loginUrl)
+    const { request, proof } = await webLogin(web)
+    const param = 'login_' + request.requestId
+    const stale = telegramLaunch(person, String(Math.floor(Date.now() / 1000) - 601), param)
+    const wrong = telegramLaunch({ id: person.id + 1 }, undefined, param)
+    await mini(info, proof, 401)
+    await mini(approve, { ...proof, allow: true }, 401)
+    await mini(telegramPath, proof)
+    await mini(info, stale, 401)
+    await mini(info, launch, 403)
+    await mini(info, wrong, 403)
+    await mini(info, { initData: launch.initData + '&start_param=' + param }, 401)
+    await mini(approve, { ...wrong, allow: true }, 403)
+    await mini(approve, { ...proof, allow: 'true' }, 400)
+    assert.deepEqual(await web(check, request), { user: null })
+    assert.deepEqual(await mini(approve, { ...proof, allow: false }), { ok: true })
+    await web(check, request, 409)
+    await mini(approve, { ...proof, allow: true }, 409)
+    assert.equal((await web('/me')).user, null)
+  })
+
+  await t.test('cancellation, expiry or Telegram logout invalidates a website login', async () => {
+    const web = browser(loginUrl)
+    const mini = browser(loginUrl)
+    const first = await webLogin(web)
+    await mini(telegramPath, first.proof)
+    assert.deepEqual(await web(cancel, first.request), { ok: true })
+    await mini(info, first.proof, 409)
+    await mini(approve, { ...first.proof, allow: true }, 409)
+    await web(check, first.request, 409)
+    const { request, proof } = await webLogin(web)
+    await pool.query(
+      "UPDATE telegram_logins SET expires_at=now()-interval '1 second' WHERE request_id=$1",
+      [request.requestId],
+    )
+    await mini(info, proof, 409)
+    await mini(approve, { ...proof, allow: true }, 409)
+    await web(check, request, 409)
+    const loggedOut = await webLogin(web)
+    await mini(approve, { ...loggedOut.proof, allow: true })
+    await mini('/logout', {})
+    await web(check, loggedOut.request, 409)
+    assert.equal((await web('/me')).user, null)
+  })
+
+  await t.test('a linked administrator can manage accounts only in password sessions', async () => {
+    await bootstrapAdmin(pool, admin.email, admin.password)
+    const mini = browser(loginUrl)
+    const identity = { id: 6_000_000_006, first_name: 'AdminTG' }
+    const proof = telegramLaunch(identity)
+    const { user: telegram } = await mini(telegramPath, proof)
+    const { token } = await mini('/link/preview', { ...proof, ...admin })
+    const { user } = await mini('/link/confirm', { token, keep: 'telegram' })
+    assert.deepEqual(user, { ...telegram, email: admin.email, admin: false })
+    await mini('/admin/users', undefined, 403)
+    await migrate(pool)
+    await bootstrapAdmin(pool, admin.email, admin.password)
+    let cookies: string[] = []
+    const device = browser(loginUrl, (headers) => {
+      cookies = headers
+    })
+    assert.deepEqual((await device('/login', admin)).user, { ...user, admin: true })
+    assert.match(cookies[0], /SameSite=Lax/)
+    await device('/admin/users')
+    assert.deepEqual((await device(telegramPath, proof)).user, user)
+    assert.match(cookies[0], /^__Host-four_session=;.*SameSite=Lax/)
+    assert.match(cookies[1], /Partitioned; SameSite=None/)
+    assert.deepEqual((await device('/me')).user, user)
+    await device('/admin/users', undefined, 403)
+    const web = browser(loginUrl)
+    const login = await webLogin(web, identity)
+    await mini(approve, { ...login.proof, allow: true })
+    assert.deepEqual((await web(check, login.request)).user, user)
+    assert.deepEqual((await web('/me')).user, user)
+    await web('/admin/users', undefined, 403)
+  })
 })

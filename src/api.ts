@@ -10,14 +10,16 @@ export async function request<T>(
   path: string,
   body?: unknown,
   method = body === undefined ? 'GET' : 'POST',
+  signal?: AbortSignal,
 ): Promise<T> {
   let response: Response
   try {
+    const timeout = AbortSignal.timeout(12000)
     response = await fetch(path, {
       method,
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(12000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение.')

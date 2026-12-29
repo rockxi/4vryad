@@ -5,6 +5,8 @@ import type { Pool, PoolClient } from 'pg'
 import type { ProfileUpdate, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
 import { telegramIdentity } from './telegram.ts'
+import { cancelLogin, redeemLogin, reviewLogin, startLogin } from './telegram-login.ts'
+import { confirmLink, createLinkCode, previewLink, type LinkSession } from './links.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses'
 const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram`
@@ -49,6 +51,19 @@ async function passwordMatches(password: string, hash?: string) {
   // Run the same expensive operation when a login email isn't registered.
   const key = await deriveKey(password, salt ? Buffer.from(salt, 'hex') : randomBytes(16))
   return !!digest && timingSafeEqual(key, Buffer.from(digest, 'hex'))
+}
+
+async function verifyCredentials(pool: Pool, email: string, password: unknown) {
+  const denied = new HttpError(401, 'Неверная почта или пароль')
+  if (!validEmail(email) || !validPassword(password)) throw denied
+  const {
+    rows: [account],
+  } = await pool.query<{ id: string; password_hash: string }>(
+    'SELECT id, password_hash FROM users WHERE email=$1',
+    [email],
+  )
+  if (!(await passwordMatches(password, account?.password_hash))) throw denied
+  return account
 }
 
 export async function bootstrapAdmin(pool: Pool, email: string, password: string) {
@@ -142,12 +157,15 @@ function sessionDigest(token: string) {
   return createHash('sha256').update(token).digest('hex')
 }
 
-async function issueSession(db: PoolClient, id: string) {
+type Method = 'password' | 'mini' | 'telegram'
+
+async function issueSession(db: PoolClient, id: string, method: Method = 'password') {
   const token = randomBytes(32).toString('hex')
   await db.query('DELETE FROM sessions WHERE expires_at <= now()')
   await db.query(
-    `INSERT INTO sessions (user_id, digest, expires_at) VALUES ($1, $2, now() + $3 * interval '1 day')`,
-    [id, sessionDigest(token), sessionDays],
+    `INSERT INTO sessions (user_id, digest, expires_at, via_telegram, in_mini_app)
+     VALUES ($1, $2, now() + $3 * interval '1 day', $4, $5)`,
+    [id, sessionDigest(token), sessionDays, method !== 'password', method === 'mini'],
   )
   return token
 }
@@ -164,6 +182,19 @@ function accountId(value: unknown) {
     throw new HttpError(400, 'Проверьте идентификатор пользователя')
   }
   return value
+}
+
+function checkFields(req: Request, fields: string[]) {
+  if (Object.keys(req.body).some((key) => !fields.includes(key)))
+    throw new HttpError(400, 'Проверьте формат данных')
+}
+
+function linkSession(res: Response): LinkSession {
+  const { user, sessionKey, viaTelegram } = res.locals
+  if (!user) throw new HttpError(401, 'Войдите в аккаунт')
+  if (viaTelegram && !res.locals.inMiniApp)
+    throw new HttpError(403, 'Для привязки откройте игру через @vryad4_bot')
+  return { user, sessionKey, viaTelegram }
 }
 
 async function moderate(db: PoolClient, id: string, action: unknown) {
@@ -206,15 +237,16 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
     res.clearCookie(cookie, cookieOptions)
     if (secure) res.clearCookie(cookie, telegramOptions)
   }
-  const sendSession = (res: Response, user: User, token: string) => {
+  const sendSession = (res: Response, user: User, token: string, method: Method = 'password') => {
     // Avoid two cookies with the same name when switching sign-in methods.
     // Clear first for browsers which don't implement partitioning.
-    if (secure && digest(res.req) && res.locals.user?.telegram !== user.telegram) {
-      res.clearCookie(cookie, user.telegram ? cookieOptions : telegramOptions)
+    const mini = method === 'mini'
+    if (secure && digest(res.req) && res.locals.inMiniApp !== mini) {
+      res.clearCookie(cookie, mini ? cookieOptions : telegramOptions)
     }
-    const options = user.telegram ? telegramOptions : cookieOptions
+    const options = mini ? telegramOptions : cookieOptions
     res.cookie(cookie, token, { ...options, maxAge: sessionDays * 86400_000 })
-    res.json({ user })
+    res.json({ user: method === 'password' ? user : { ...user, admin: false } })
   }
   const digest = (req: Request) => {
     const token = req.headers.cookie
@@ -229,14 +261,20 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
     const hash = digest(req)
     if (hash) {
       const {
-        rows: [user],
+        rows: [session],
       } = await pool.query(
-        `SELECT ${userColumns} FROM users JOIN sessions ON users.id=sessions.user_id
+        `SELECT ${userColumns}, via_telegram, in_mini_app FROM users JOIN sessions ON users.id=sessions.user_id
          WHERE digest=$1 AND expires_at>now() AND status='active'`,
         [hash],
       )
-      res.locals.user = user ?? null
-      if (user) res.locals.sessionKey = hash
+      if (session) {
+        const { via_telegram, in_mini_app, ...user } = session
+        if (via_telegram) user.admin = false
+        res.locals.user = user
+        res.locals.viaTelegram = via_telegram
+        res.locals.inMiniApp = in_mini_app
+        res.locals.sessionKey = hash
+      }
     }
     next()
   })
@@ -267,7 +305,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     skipSuccessfulRequests: true,
-    keyGenerator: (req) => createHash('sha256').update(requestEmail(req)).digest('hex'),
+    keyGenerator: (req, res) => sessionDigest(res.locals.linkEmail ?? requestEmail(req)),
     message: { error: 'Слишком много неудачных попыток входа. Повторите через 5 минут' },
   })
 
@@ -296,12 +334,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
   app.post('/api/login', authLimit, failedLoginLimit, async (req, res) => {
     const { password } = req.body
     const email = requestEmail(req)
-    const denied = new HttpError(401, 'Неверная почта или пароль')
-    if (!validEmail(email) || !validPassword(password)) throw denied
-    const {
-      rows: [account],
-    } = await pool.query('SELECT id, password_hash FROM users WHERE email=$1', [email])
-    if (!(await passwordMatches(password, account?.password_hash))) throw denied
+    const account = await verifyCredentials(pool, email, password)
 
     const session = await transaction(pool, async (db) => {
       const {
@@ -310,7 +343,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
         `SELECT ${userColumns}, status FROM users WHERE id=$1 AND password_hash=$2 FOR UPDATE`,
         [account.id, account.password_hash],
       )
-      if (!record) throw denied
+      if (!record) throw new HttpError(401, 'Неверная почта или пароль')
       const { status, ...user } = record
       requireActive(status)
       return { user, token: await issueSession(db, user.id) }
@@ -341,24 +374,124 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
       ])
       if (!record) throw new HttpError(401, 'Войдите в аккаунт заново')
       const { status, ...user } = record
+      user.admin = false
       if (previous) {
         const {
           rows: [live],
         } = await db.query(
-          'SELECT user_id FROM sessions WHERE digest=$1 AND expires_at>clock_timestamp() FOR UPDATE',
+          'SELECT user_id, in_mini_app FROM sessions WHERE digest=$1 AND expires_at>clock_timestamp() FOR UPDATE',
           [previous],
         )
         if (!live) throw new HttpError(409, 'Сессия изменилась. Откройте игру заново')
-        if (live.user_id === user.id && status === 'active') return { user, status, token: null }
+        if (live.user_id === user.id && status === 'active' && live.in_mini_app)
+          return { user, status, token: null }
         await db.query('DELETE FROM sessions WHERE digest=$1', [previous])
       }
-      return { user, status, token: status === 'active' ? await issueSession(db, user.id) : null }
+      return {
+        user,
+        status,
+        token: status === 'active' ? await issueSession(db, user.id, 'mini') : null,
+      }
     })
     // Commit revocation even if a verified identity is currently blocked.
     if (session.status !== 'active') clearSession(res)
     requireActive(session.status)
-    if (session.token) sendSession(res, session.user, session.token)
+    if (session.token) sendSession(res, session.user, session.token, 'mini')
     else res.json({ user: session.user })
+  })
+
+  app.post('/api/auth/telegram/start', telegramLimit, async (req, res) => {
+    checkFields(req, [])
+    if (res.locals.user) throw new HttpError(409, 'Вы уже вошли в игру. Обновите страницу')
+    res.json(await startLogin(pool, req, telegramToken))
+  })
+  app.post('/api/auth/telegram/info', telegramLimit, async (req, res) => {
+    checkFields(req, ['initData'])
+    res.json(await reviewLogin(pool, req, res, telegramToken))
+  })
+  app.post('/api/auth/telegram/approve', telegramLimit, async (req, res) => {
+    checkFields(req, ['initData', 'allow'])
+    if (typeof req.body.allow !== 'boolean') throw new HttpError(400, 'Подтвердите или отклоните вход')
+    res.json(await reviewLogin(pool, req, res, telegramToken, req.body.allow))
+  })
+  app.post('/api/auth/telegram/cancel', async (req, res) => {
+    checkFields(req, ['requestId', 'secret'])
+    res.json(await cancelLogin(pool, req))
+  })
+  app.post('/api/auth/telegram/check', async (req, res) => {
+    checkFields(req, ['requestId', 'secret'])
+    if (res.locals.user) throw new HttpError(409, 'Вы уже вошли в игру. Обновите страницу')
+    const session = await transaction(pool, async (db) => {
+      const id = await redeemLogin(db, req)
+      if (!id) return null
+      const {
+        rows: [user],
+      } = await db.query(`SELECT ${userColumns} FROM users WHERE id=$1`, [id])
+      return { user, token: await issueSession(db, id, 'telegram') }
+    })
+    if (session) sendSession(res, session.user, session.token, 'telegram')
+    else res.json({ user: null })
+  })
+
+  const linkLimit = rateLimit({
+    windowMs: 5 * 60_000,
+    limit: 24,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip: (_, res) => !res.locals.user,
+    keyGenerator: (_, res) => res.locals.user.id,
+    message: { error: 'Слишком много попыток привязки. Повторите через 5 минут' },
+  })
+  app.use('/api/link', linkLimit)
+  app.post('/api/link/code', async (req, res) => {
+    const session = linkSession(res)
+    if (!session.viaTelegram) throw new HttpError(403, 'Код можно получить только в Telegram')
+    checkFields(req, ['initData'])
+    const proof = telegramIdentity(req.body.initData, telegramToken, 600)
+    res.json(await createLinkCode(pool, session, proof.id))
+  })
+
+  const linkEmail: RequestHandler = (req, res, next) => {
+    const session = linkSession(res)
+    checkFields(
+      req,
+      session.viaTelegram ? ['email', 'password', 'initData'] : ['password', 'code', 'expectedId'],
+    )
+    // Cookies are shared between tabs. Never consume a code for a profile
+    // other than the one that was displayed when the form was opened.
+    if (!session.viaTelegram && req.body.expectedId !== session.user.id)
+      throw new HttpError(409, 'Аккаунт изменился. Обновите страницу и проверьте профиль')
+    res.locals.linkEmail = session.viaTelegram ? requestEmail(req) : session.user.email
+    next()
+  }
+  app.post('/api/link/preview', authLimit, linkEmail, failedLoginLimit, async (req, res) => {
+    const session = linkSession(res)
+    const { password, initData, code } = req.body
+    const proof = session.viaTelegram
+      ? { identity: telegramIdentity(initData, telegramToken, 600).id }
+      : { code: typeof code === 'string' ? code.replace(/[\s-]/g, '') : '' }
+    if (proof.code !== undefined && !/^\d{12}$/.test(proof.code))
+      throw new HttpError(400, 'Введите 12 цифр из Telegram')
+    const credentials = await verifyCredentials(pool, res.locals.linkEmail, password)
+    res.json(await previewLink(pool, session, credentials, proof))
+  })
+  app.post('/api/link/confirm', async (req, res) => {
+    const current = linkSession(res)
+    checkFields(req, ['token', 'keep'])
+    const { token, keep } = req.body
+    if (keep !== 'email' && keep !== 'telegram')
+      throw new HttpError(400, 'Выберите, какой профиль оставить')
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))
+      throw new HttpError(400, 'Начните привязку заново')
+    const method = current.viaTelegram ? 'mini' : 'password'
+    const session = await transaction(pool, async (db) => {
+      const id = await confirmLink(db, current, token, keep)
+      const {
+        rows: [user],
+      } = await db.query(`SELECT ${userColumns} FROM users WHERE id=$1`, [id])
+      return { user, token: await issueSession(db, id, method) }
+    })
+    sendSession(res, session.user, session.token, method)
   })
 
   const profileLimit = rateLimit({
@@ -374,7 +507,9 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
   app.patch('/api/profile', profileLimit, async (req, res) => {
     const user: User | null = res.locals.user
     if (!user) throw new HttpError(401, 'Войдите в аккаунт')
-    res.json({ user: await updateProfile(pool, user.id, res.locals.sessionKey, req.body) })
+    const updated = await updateProfile(pool, user.id, res.locals.sessionKey, req.body)
+    if (res.locals.viaTelegram) updated.admin = false
+    res.json({ user: updated })
   })
 
   app.post('/api/logout', async (req, res) => {
