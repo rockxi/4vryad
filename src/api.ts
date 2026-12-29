@@ -15,10 +15,11 @@ export async function request<T>(
   let response: Response
   try {
     const timeout = AbortSignal.timeout(12000)
+    const binary = body instanceof Blob
     response = await fetch(path, {
       method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-      body: JSON.stringify(body),
+      headers: body !== undefined && !binary ? { 'Content-Type': 'application/json' } : undefined,
+      body: binary ? body : JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {

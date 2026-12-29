@@ -1,4 +1,4 @@
-export type ChatPlayer = { id: string; name: string; rating: number }
+export type ChatPlayer = { id: string; name: string; rating: number; avatar?: string | null }
 export type Mention = { id: string; name: string }
 export type ChatMessage = {
   id: string

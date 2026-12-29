@@ -4,6 +4,7 @@ import helmet from 'helmet'
 import path from 'node:path'
 import type { Pool } from 'pg'
 import { registerAccounts } from './accounts.ts'
+import { avatarSync, registerAvatars, type Avatars } from './avatars.ts'
 import { registerChat } from './chat.ts'
 import { HttpError } from './db.ts'
 import { registerHistory } from './history.ts'
@@ -15,11 +16,12 @@ interface AppOptions {
   origin?: string
   alternateOrigin?: string
   telegramToken?: string
+  avatars?: Avatars
 }
 
 export function createApp(
   pool: Pool,
-  { production, origin, alternateOrigin, telegramToken }: AppOptions,
+  { production, origin, alternateOrigin, telegramToken, avatars }: AppOptions,
 ) {
   const app = express()
   const allowedOrigins = new Set([origin, alternateOrigin].filter((s): s is string => !!s))
@@ -68,6 +70,7 @@ export function createApp(
     ) {
       throw new HttpError(403, 'Запрос с другого сайта отклонён')
     }
+    if (req.method === 'PUT' && req.path === '/profile/avatar') return next()
     if (req.method !== 'DELETE' && !req.is('application/json')) {
       throw new HttpError(415, 'Ожидается запрос в формате JSON')
     }
@@ -86,7 +89,13 @@ export function createApp(
     next()
   })
 
-  registerAccounts(app, pool, production, telegramToken)
+  const sync = avatarSync(pool, avatars)
+  registerAccounts(app, pool, production, telegramToken, sync)
+  registerAvatars(app, pool, avatars)
+  app.get('/api/me', (_, res, next) => {
+    sync(res.locals.user)
+    next()
+  })
   registerHistory(app, pool)
   registerChat(app, pool)
   registerRooms(app, pool)
@@ -106,6 +115,8 @@ export function createApp(
   const handleError: ErrorRequestHandler = (err, _, res, next) => {
     if (res.headersSent) return next(err)
     if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message })
+    if (err.status === 413)
+      return void res.status(413).json({ error: 'Слишком большой файл или запрос' })
     if (err.status >= 400 && err.status < 500) {
       return void res.status(err.status).json({ error: 'Некорректный запрос' })
     }

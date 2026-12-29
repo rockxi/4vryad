@@ -50,6 +50,7 @@ async function read(db: Pool | PoolClient, code: string) {
     ${tables}
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS count, coalesce(json_agg(json_build_object(
+        'avatar', CASE WHEN p.status='active' THEN p.avatar END,
         'id', e.id, 'userId', e.user_id, 'name', coalesce(p.name, 'Удалённый игрок'),
         'rating', coalesce(p.rating, 0), 'out', e.eliminated, 'place', e.place)
         ORDER BY e.created_at, e.id), '[]') AS entries

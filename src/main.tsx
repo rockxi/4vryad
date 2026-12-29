@@ -41,6 +41,7 @@ import {
 } from './game'
 import { Setup, RoomFinder, Waiting } from './Setup'
 import { Auth, Profile, Admin, Leaderboard } from './Accounts'
+import { Avatar, useAvatarSync } from './Avatar'
 import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
 import { WatchList } from './Watch'
@@ -107,6 +108,7 @@ function App() {
   const [offline, setOffline] = useState(false)
   const [notice, notify] = useState('')
   const [modal, open] = useState<DialogName | null>(initialPlayer ? 'player' : null)
+  useAvatarSync(user, modal === 'profile', setUser)
   const [profiles, setProfiles] = useState<PlayerPage[]>(initialPlayer ? [initialPlayer] : [])
   const [returnTo, setReturnTo] = useState<DialogName | 'chat' | null>(null)
   const profile = modal === 'player' ? profiles.at(-1) : undefined
@@ -725,7 +727,7 @@ function App() {
               aria-label={user ? 'Мой профиль' : 'Войти'}
               onClick={() => open(user ? 'profile' : 'auth')}
             >
-              <UserIcon weight="fill" />
+              {user ? <Avatar player={user} className="header-avatar" /> : <UserIcon weight="fill" />}
               <span>{user?.name ?? 'Войти'}</span>
             </button>
           </div>
@@ -1011,6 +1013,9 @@ function App() {
                   <Profile
                     user={user}
                     startLink={startLink}
+                    onAvatarChange={(photo) =>
+                      setUser((u) => (u?.id === user.id ? { ...u, ...photo } : u))
+                    }
                     onChange={(updated) => {
                       if (updated.id !== user.id && room && !watching) {
                         setRoom(null)

@@ -187,6 +187,7 @@
 }
 .chat-avatar {
   flex: 0 0 32px;
+  width: 32px;
   display: grid;
   place-items: center;
   height: 32px;

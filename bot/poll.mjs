@@ -2,6 +2,7 @@ import { writeFileSync, rmSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { inbox } from './index.mjs'
 import { reply } from './commands.mjs'
+import { listenForAvatars } from './avatar.mjs'
 
 const health = '/var/lib/fourbot/last-ok'
 
@@ -74,7 +75,10 @@ async function main() {
     if (res.ok && data.ok) return data.result
     throw Object.assign(new Error(), { code: data.error_code, retryAfter: data.parameters?.retry_after })
   }
+  const socket = process.env.TG_AVATAR_SOCKET
+  let avatars
   try {
+    if (socket) avatars = await listenForAvatars(socket, token)
     await poll({
       call,
       signal,
@@ -88,6 +92,8 @@ async function main() {
       log: (message) => console.warn(message),
     })
   } finally {
+    avatars?.close()
+    avatars?.closeAllConnections()
     store.close()
     rmSync(health, { force: true })
   }

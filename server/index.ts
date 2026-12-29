@@ -5,6 +5,9 @@ import { expireRooms } from './rooms.ts'
 import { migrate } from './db.ts'
 import { purgeChat } from './chat.ts'
 import { purgeLinks } from './links.ts'
+import { maintainAvatars } from './avatars.ts'
+import { avatarStorage } from './minio.ts'
+import { telegramAvatar } from './telegram-avatar.ts'
 
 const pool = new Pool({ connectionTimeoutMillis: 5000, statement_timeout: 10000 })
 pool.on('error', (err) => console.error('PostgreSQL pool error', err.name))
@@ -12,7 +15,13 @@ pool.on('error', (err) => console.error('PostgreSQL pool error', err.name))
 async function main() {
   const { ADMIN_EMAIL, ADMIN_PASSWORD, NODE_ENV, APP_ORIGIN, PORT } = process.env
   const production = NODE_ENV === 'production'
+  const storage = avatarStorage(process.env)
+  const avatars = storage && {
+    storage,
+    telegram: telegramAvatar(process.env.TG_BOT_TOKEN, process.env.TG_AVATAR_SOCKET),
+  }
   const app = createApp(pool, {
+    avatars,
     production,
     origin: APP_ORIGIN,
     alternateOrigin: process.env.APP_ORIGIN_ALT,
@@ -39,6 +48,7 @@ async function main() {
   void tick()
   const interval = setInterval(tick, 1000)
   function cleanup() {
+    if (avatars) void maintainAvatars(pool, avatars).catch(() => console.error('Avatar cleanup failed'))
     void purgeChat(pool).catch(() => console.error('Chat cleanup failed'))
     void purgeLinks(pool).catch(() => console.error('Link cleanup failed'))
     void pool

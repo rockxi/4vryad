@@ -237,7 +237,7 @@ test('player history on a private PostgreSQL instance', { skip }, async (t) => {
       assert.equal(g.lastCell, 0)
       assert.equal(g.finishedAt, null)
       assert.deepEqual(g.board[0], ['black'])
-      assert.deepEqual(g.opponent, { id: null, name: 'Удалённый игрок' })
+      assert.deepEqual(g.opponent, { id: null, name: 'Удалённый игрок', avatar: null })
       assert.equal(g.result, 'win')
     },
   )

@@ -26,6 +26,7 @@ import { miniApp } from './telegram'
 import { entrant, participant } from './useTournament'
 import { Bracket, Cup } from './Bracket'
 import { PlayerLink } from './PlayerLink'
+import { Avatar } from './Avatar'
 import './tournaments.css'
 
 type Props = {
@@ -380,7 +381,7 @@ function Signups({ t, user }: { t: Tournament; user: User | null }) {
               key={i}
               className={'cup-seat' + (!p ? ' vacancy' : p.userId === user?.id ? ' mine' : '')}
             >
-              <span>{p ? p.name.slice(0, 1).toUpperCase() : i + 1}</span>
+              <span>{p ? <Avatar player={p} className="seat-avatar" /> : i + 1}</span>
               <b title={p?.name}>
                 {p ? <PlayerLink id={p.userId} name={p.name} /> : 'Свободно'}
                 {p && p.userId === user?.id && ' (вы)'}

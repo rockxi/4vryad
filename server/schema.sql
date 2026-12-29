@@ -37,6 +37,32 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (admin) WHERE admin;
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE status = 'active';
 
+-- The public path is an opaque version, never an external URL or a Telegram ID.
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS avatar text CHECK (avatar ~ '^/api/avatars/[0-9a-f-]{36}[.]webp$'),
+  ADD COLUMN IF NOT EXISTS avatar_source text NOT NULL DEFAULT 'auto'
+    CHECK (avatar_source IN ('auto','none','custom','telegram')),
+  ADD COLUMN IF NOT EXISTS avatar_revision bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS avatar_hash text,
+  ADD COLUMN IF NOT EXISTS avatar_retry_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS users_avatar ON users (avatar) WHERE avatar IS NOT NULL;
+
+-- Stage new objects before PUT. Retire replaced photos and those belonging to
+-- deleted/merged accounts in the same transaction as the change to users.
+CREATE TABLE IF NOT EXISTS avatar_cleanup (
+  path text PRIMARY KEY,
+  due timestamptz NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION retire_avatar() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.avatar IS NOT NULL AND (TG_OP = 'DELETE' OR OLD.avatar IS DISTINCT FROM NEW.avatar) THEN
+    INSERT INTO avatar_cleanup(path) VALUES (OLD.avatar) ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER users_retire_avatar AFTER UPDATE OF avatar OR DELETE ON users
+  FOR EACH ROW EXECUTE FUNCTION retire_avatar();
+
 CREATE TABLE IF NOT EXISTS sessions (
   digest text PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,

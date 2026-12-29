@@ -29,6 +29,7 @@ import {
 import { emptyBoard } from '../shared/game'
 import { request } from './api'
 import { PlayerLink, type PlayerPage } from './PlayerLink'
+import { Avatar } from './Avatar'
 import { Chip } from './Setup'
 import { modeText } from './Modes'
 import Board3D, { type Skin, type ChipModel } from './board/Board3D'
@@ -166,9 +167,7 @@ function Card({ player: p, notify }: { player: PlayerHistory['player']; notify: 
   return (
     <section className="player-card">
       <div className="identity">
-        <div className="portrait" aria-hidden="true">
-          {Array.from(p.name.trim())[0]?.toUpperCase()}
-        </div>
+        <Avatar player={p} className="portrait" />
         <div>
           <h3>{p.name}</h3>
           <small className="muted">В игре с {date.format(new Date(p.createdAt))}</small>

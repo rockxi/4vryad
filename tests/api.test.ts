@@ -885,7 +885,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       assert.deepEqual(message, {
         id: message.id,
         text,
-        author: { id: user.id, name: user.name, rating: user.rating },
+        author: { id: user.id, name: user.name, rating: user.rating, avatar: null },
         mentions: [],
         createdAt: message.createdAt,
       })
@@ -904,7 +904,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
         .players
       assert.deepEqual(choices.map((p) => p.id).sort(), [first.user.id, second.user.id].sort())
       for (const player of choices)
-        assert.deepEqual(Object.keys(player).sort(), ['id', 'name', 'rating'])
+        assert.deepEqual(Object.keys(player).sort(), ['avatar', 'id', 'name', 'rating'])
       const a = { id: first.user.id, name: first.user.name }
       const b = { id: second.user.id, name: second.user.name }
       const c = { id: other.user.id, name: other.user.name }

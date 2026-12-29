@@ -16,7 +16,7 @@ function offset(page: unknown = '0') {
   return Number(page) * historyPageSize
 }
 
-const playerColumns = 'id, name, rating, wins, draws, losses'
+const playerColumns = 'id, name, rating, wins, draws, losses, avatar'
 
 // $1 is the profile, $2 is the authenticated viewer (or NULL). Current and
 // archived rounds share the parent room's ownership and visibility. Apply
@@ -47,6 +47,7 @@ const gameColumns = `g.code, g.round, g.mode, g.seconds, g.is_private AS "isPriv
   g.moves, g.winner, g.reason, g.delta, g.created_at AS "createdAt", g.finished_at AS "finishedAt",
   CASE WHEN g.winner='draw' THEN 'draw' WHEN g.winner=g.color THEN 'win' ELSE 'loss' END AS result,
   json_build_object('id', CASE WHEN o.status='active' THEN o.id END,
+    'avatar', CASE WHEN o.status='active' THEN o.avatar END,
     'name', coalesce(o.name,'Удалённый игрок')) AS opponent,
   CASE WHEN t.code IS NOT NULL THEN json_build_object('code',t.code,'name',t.name) END AS tournament`
 const gameJoins = `LEFT JOIN users o ON o.id=g.opponent_id

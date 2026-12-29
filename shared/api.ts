@@ -2,6 +2,7 @@ import type { Clock, TimeControl } from './clock.ts'
 import type { Board, Color, Point } from './game.ts'
 
 export interface Player {
+  avatar?: string | null
   id: string
   name: string
   rating: number
@@ -11,6 +12,7 @@ export interface Player {
 }
 
 export interface User extends Player {
+  avatarSource?: 'auto' | 'custom' | 'telegram' | 'none'
   email: string | null
   telegram: boolean
   admin: boolean
@@ -82,6 +84,7 @@ export interface TournamentMatch {
 }
 export interface Tournament extends TournamentSummary {
   entries: {
+    avatar?: string | null
     id: string // stable entry id, even after moderation
     userId: string | null
     name: string

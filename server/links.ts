@@ -24,8 +24,8 @@ const badCode = () => new HttpError(409, 'Код недействителен. �
 const denied = () => new HttpError(403, 'Откройте игру заново из своего аккаунта Telegram')
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
-function player({ id, name, rating, wins, draws, losses }: Player): Player {
-  return { id, name, rating, wins, draws, losses }
+function player({ id, name, rating, wins, draws, losses, avatar }: Player): Player {
+  return { id, name, rating, wins, draws, losses, avatar }
 }
 
 async function checkSession(db: PoolClient, key: string, id: string, telegram: boolean) {
@@ -87,7 +87,7 @@ async function lockPair(
   const ids = [emailId, tgId]
   if (session.user.id !== (session.viaTelegram ? tgId : emailId)) throw expired()
   const { rows } = await db.query<Account>(
-    `SELECT id, name, rating, wins, draws, losses, email, telegram_id, password_hash,
+    `SELECT id, name, rating, wins, draws, losses, avatar, email, telegram_id, password_hash,
             status, admin, admin_bootstrap_hash
      FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE`,
     [ids],

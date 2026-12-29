@@ -3,6 +3,7 @@ import { CheckCircleIcon, EyeIcon, MedalIcon, StarFourIcon, TrophyIcon } from '@
 import type { Tournament, TournamentMatch } from '../shared/api'
 import { bracket, matchName, roundName } from '../shared/bracket'
 import { PlayerLink } from './PlayerLink'
+import { Avatar } from './Avatar'
 
 export function Cup() {
   return (
@@ -55,6 +56,7 @@ function Results({ tournament: t, userId }: { tournament: Tournament; userId?: s
               <td>{p.place ?? '—'}</td>
               <td>
                 <div>
+                  {p.avatar && <Avatar player={p} className="list-avatar" />}
                   <PlayerLink id={p.userId} name={p.name} />
                   {p.userId === userId && <small>Вы</small>}
                 </div>
@@ -139,6 +141,7 @@ export function Bracket({
           'bracket-person' + (won ? ' won' : '') + (mine ? ' mine' : '') + (!p ? ' undecided' : '')
         }
       >
+        {p?.avatar && <Avatar player={p} className="bracket-avatar" />}
         <span>{p ? <PlayerLink id={p.userId} name={p.name} /> : seat(m, id, side)}</span>
         {mine && <small>Вы</small>}
         {won ? (

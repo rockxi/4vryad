@@ -25,6 +25,7 @@ import { findMentions, type ChatMessage, type ChatPlayer, type Mention } from '.
 import { ApiError, request } from './api'
 import { PlayerClock } from './Clocks'
 import { PlayerLink } from './PlayerLink'
+import { Avatar } from './Avatar'
 import './chat.css'
 
 type Props = {
@@ -189,14 +190,6 @@ function MessageText({ message }: { message: ChatMessage }) {
   )
 }
 
-function Avatar({ name }: { name: string }) {
-  return (
-    <b className="chat-avatar" aria-hidden="true">
-      {Array.from(name)[0]?.toLocaleUpperCase('ru')}
-    </b>
-  )
-}
-
 function Transcript({
   messages,
   error,
@@ -259,7 +252,7 @@ function Transcript({
             <div key={message.id} className="chat-message" data-own={own} data-mentioned={isTagged}>
               {!own && (
                 <PlayerLink id={author.id} name={author.name}>
-                  <Avatar name={author.name} />
+                  <Avatar player={author} className="chat-avatar" />
                 </PlayerLink>
               )}
               <div className="chat-bubble">
@@ -594,7 +587,7 @@ function ChatPanel({
                       onPointerDown={(e) => e.preventDefault()}
                       onClick={() => insert(player, true)}
                     >
-                      <Avatar name={player.name} />
+                      <Avatar player={player} className="chat-avatar" />
                       <bdi>{player.name}</bdi>
                       <small>{player.rating} Эло</small>
                     </button>

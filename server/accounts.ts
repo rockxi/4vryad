@@ -10,8 +10,8 @@ import { confirmLink, createLinkCode, previewLink, type LinkSession } from './li
 import { invalidateRematches } from './lobby.ts'
 import { removeFromTournament } from './tournaments.ts'
 
-const playerColumns = 'id, name, rating, wins, draws, losses'
-const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram`
+const playerColumns = 'id, name, rating, wins, draws, losses, avatar'
+const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram, avatar_source AS "avatarSource"`
 const managedColumns = `${userColumns}, status, created_at as "createdAt"`
 const sessionDays = 30
 
@@ -231,7 +231,13 @@ function requireActive(status: string) {
   if (status !== 'active') throw new HttpError(403, 'Аккаунт деактивирован')
 }
 
-export function registerAccounts(app: Express, pool: Pool, secure: boolean, telegramToken?: string) {
+export function registerAccounts(
+  app: Express,
+  pool: Pool,
+  secure: boolean,
+  telegramToken?: string,
+  syncPhoto?: (user: User) => void,
+) {
   const cookie = secure ? '__Host-four_session' : 'four_session'
   const cookieOptions = { path: '/', sameSite: 'lax' as const, httpOnly: true, secure }
   const telegramOptions = secure
@@ -242,6 +248,7 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
     if (secure) res.clearCookie(cookie, telegramOptions)
   }
   const sendSession = (res: Response, user: User, token: string, method: Method = 'password') => {
+    syncPhoto?.(user)
     // Avoid two cookies with the same name when switching sign-in methods.
     // Clear first for browsers which don't implement partitioning.
     const mini = method === 'mini'
@@ -401,7 +408,10 @@ export function registerAccounts(app: Express, pool: Pool, secure: boolean, tele
     if (session.status !== 'active') clearSession(res)
     requireActive(session.status)
     if (session.token) sendSession(res, session.user, session.token, 'mini')
-    else res.json({ user: session.user })
+    else {
+      syncPhoto?.(session.user)
+      res.json({ user: session.user })
+    }
   })
 
   app.post('/api/auth/telegram/start', telegramLimit, async (req, res) => {

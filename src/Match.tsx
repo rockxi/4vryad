@@ -15,6 +15,7 @@ import { flip, levels, type LocalGame } from './game'
 import { Chip } from './Setup'
 import { ShareWatch } from './Watch'
 import { PlayerLink } from './PlayerLink'
+import { Avatar } from './Avatar'
 import { ModeLabel, PlayerClock } from './Clocks'
 
 type Props = {
@@ -186,7 +187,14 @@ export function Match({
               key={color}
               className={'player' + ((!done && next === color) || winner === color ? ' active' : '')}
             >
-              <Chip color={color} />
+              {player?.avatar ? (
+                <span className="match-portrait">
+                  <Avatar player={player} />
+                  <Chip color={color} />
+                </span>
+              ) : (
+                <Chip color={color} />
+              )}
               <div className="details">
                 <b>
                   {bot && <RobotIcon weight="fill" />}

@@ -1,0 +1,80 @@
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-radius: 50%;
+  font-style: normal;
+  line-height: 1;
+}
+.avatar img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.header-avatar,
+.list-avatar,
+.bracket-avatar {
+  background: var(--pale);
+  color: var(--blue);
+  font-size: 14px;
+  width: 28px;
+  height: 28px;
+}
+.header-avatar {
+  width: 30px;
+  height: 30px;
+  color: var(--accent-text, white);
+  background: var(--blue);
+  font-size: 16px;
+}
+.seat-avatar {
+  width: 100%;
+  height: 100%;
+}
+.bracket-avatar {
+  width: 22px;
+  height: 22px;
+}
+.match-portrait {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+.match-portrait .avatar {
+  width: 38px;
+  height: 38px;
+  background: var(--blue);
+  color: var(--accent-text, white);
+}
+.match-portrait .chip {
+  position: absolute;
+  width: 17px;
+  height: 14px;
+  margin: 0;
+  bottom: 0;
+  right: -3px;
+}
+@media (max-width: 800px), (max-height: 530px) {
+  .match-portrait .avatar {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
+  .match-portrait .chip {
+    width: 13px;
+    height: 10px;
+    right: -2px;
+  }
+}
+@media (max-width: 400px) {
+  .list-avatar {
+    width: 23px;
+    height: 23px;
+    font-size: 12px;
+  }
+}

@@ -87,7 +87,7 @@ export function registerChat(app: Express, pool: Pool) {
     if (typeof q !== 'string' || q.length > 24 || /\p{C}/u.test(q))
       throw new HttpError(400, 'Проверьте имя игрока')
     const { rows: players } = await pool.query<ChatPlayer>(
-      `SELECT id, name, rating FROM users
+      `SELECT id, name, rating, avatar FROM users
        WHERE status='active' AND strpos(chat_name_key(name),chat_name_key($1))>0
        ORDER BY chat_name_key(name)=chat_name_key($1) DESC,
          strpos(chat_name_key(name),chat_name_key($1)), rating DESC, id LIMIT 10`,
@@ -103,7 +103,8 @@ export function registerChat(app: Express, pool: Pool) {
     // polling. An empty authorized feed yields one row with a null message.
     const { rows } = await pool.query(
       `SELECT m.id, m.text, m.created_at AS "createdAt",
-         json_build_object('id', u.id, 'name', u.name, 'rating', u.rating) AS author,
+         json_build_object('id', u.id, 'name', u.name, 'rating', u.rating,
+           'avatar', CASE WHEN u.status='active' THEN u.avatar END) AS author,
          COALESCE((SELECT json_agg(json_build_object('id', x.user_id, 'name', x.name) ORDER BY x.position)
                    FROM chat_mentions x WHERE x.message_id=m.id), '[]') AS mentions
        FROM (${room ? participant : 'SELECT NULL::text AS code'}) AS scope
@@ -130,7 +131,7 @@ export function registerChat(app: Express, pool: Pool) {
     const message = await transaction(pool, async (db) => {
       // Acquire player locks in the same UUID order as game moves and Elo.
       const { rows: players } = await db.query<ChatPlayer>(
-        `SELECT id, name, rating FROM users WHERE status='active'
+        `SELECT id, name, rating, avatar FROM users WHERE status='active'
          AND (id=$1 OR chat_name_key(name)=ANY(ARRAY(SELECT chat_name_key(n) FROM unnest($2::text[]) n)))
          ORDER BY id FOR SHARE`,
         [res.locals.user.id, names],

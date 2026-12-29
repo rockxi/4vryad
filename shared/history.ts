@@ -7,7 +7,7 @@ export interface GameSummary extends TimeControl {
   round: number
   isPrivate: boolean
   color: Color // profile player's color
-  opponent: { id: string | null; name: string }
+  opponent: { id: string | null; name: string; avatar?: string | null }
   result: 'win' | 'loss' | 'draw'
   winner: Color | 'draw'
   reason: Room['reason']

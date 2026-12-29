@@ -22,6 +22,7 @@ function opposite(color: Color) {
 }
 
 const publicProfile = (alias: 'h' | 'g') => `json_build_object(
+  'avatar', CASE WHEN ${alias}.status='active' THEN ${alias}.avatar END,
   'id', coalesce(${alias}.id::text, ''), 'name', coalesce(${alias}.name, 'Удалённый игрок'),
   'rating', coalesce(${alias}.rating, 0), 'wins', coalesce(${alias}.wins, 0),
   'draws', coalesce(${alias}.draws, 0), 'losses', coalesce(${alias}.losses, 0))`

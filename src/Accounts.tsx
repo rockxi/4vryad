@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   CaretLeftIcon,
   CaretRightIcon,
+  CameraIcon,
   CheckCircleIcon,
   ClockCounterClockwiseIcon,
   EyeIcon,
@@ -20,11 +21,13 @@ import type { Api, ManagedUser, ProfileUpdate, Status, User } from '../shared/ap
 import { request } from './api.ts'
 import { miniApp } from './telegram'
 import { PlayerLink } from './PlayerLink'
+import { Avatar, type AvatarState } from './Avatar'
 import './accounts.css'
 import './profile.css'
 
 const TelegramLogin = lazy(() => import('./TelegramLogin').then((m) => ({ default: m.TelegramLogin })))
 const LinkProfiles = lazy(() => import('./LinkProfiles').then((m) => ({ default: m.LinkProfiles })))
+const AvatarEditor = lazy(() => import('./AvatarEditor'))
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось связаться с сервером'
@@ -183,17 +186,19 @@ export function Profile({
   user,
   startLink,
   onChange,
+  onAvatarChange,
   onAdmin,
   onLogout,
 }: {
   user: User
   startLink?: boolean
   onChange: (user: User) => void
+  onAvatarChange: (photo: AvatarState) => void
   onAdmin: () => void
   onLogout: () => void
 }) {
   const canLink = !user.email || !user.telegram
-  const [editing, setEditing] = useState<'name' | 'password' | 'link' | null>(
+  const [editing, setEditing] = useState<'name' | 'password' | 'link' | 'avatar' | null>(
     startLink && canLink ? 'link' : null,
   )
   const [busy, setBusy] = useState(false)
@@ -208,7 +213,7 @@ export function Profile({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!editing || editing === 'link' || busy) return
+    if ((editing !== 'name' && editing !== 'password') || busy) return
     const fields = new FormData(event.currentTarget)
     const name = String(fields.get('name') ?? '').trim()
     const newPassword = String(fields.get('newPassword') ?? '')
@@ -238,6 +243,24 @@ export function Profile({
     }
   }
 
+  if (editing === 'avatar') {
+    return (
+      <Suspense fallback={<p role="status">Открываем редактор…</p>}>
+        <AvatarEditor
+          user={user}
+          back={() => edit(null)}
+          onChange={(photo, confirmation) => {
+            onAvatarChange(photo)
+            if (confirmation) {
+              setEditing(null)
+              setNotice(confirmation)
+            }
+          }}
+        />
+      </Suspense>
+    )
+  }
+
   if (editing === 'link') {
     return (
       <Suspense fallback={<p role="status">Загружаем настройки профиля…</p>}>
@@ -258,12 +281,16 @@ export function Profile({
   return (
     <div className="stack account">
       <div className="account-person">
-        <div aria-hidden="true" className="account-avatar">
-          {Array.from(user.name)[0]?.toLocaleUpperCase('ru')}
-        </div>
+        <Avatar player={user} className="account-avatar" />
         <div>
           <strong>{user.name}</strong>
           <AccountLogin user={user} />
+          {!editing && (
+            <button type="button" className="avatar-open" onClick={() => edit('avatar')}>
+              <CameraIcon weight="fill" />
+              Изменить аватар
+            </button>
+          )}
         </div>
       </div>
       {editing ? (
@@ -478,8 +505,13 @@ export function Leaderboard({ user }: { user: User | null }) {
                     <span>{i + 1}</span>
                   </td>
                   <th scope="row">
-                    <PlayerLink id={player.id} name={player.name} />
-                    {me && <em> (вы)</em>}
+                    <PlayerLink id={player.id} name={player.name}>
+                      <Avatar player={player} className="list-avatar" />
+                      <bdi>
+                        {player.name}
+                        {me && <em> (вы)</em>}
+                      </bdi>
+                    </PlayerLink>
                   </th>
                   <td>{player.wins + player.draws + player.losses}</td>
                   <td>{player.wins}</td>
@@ -614,6 +646,7 @@ export function Admin() {
               {data.users.map((user) => (
                 <li key={user.id}>
                   <div className="account-heading">
+                    {user.avatar && <Avatar player={user} className="list-avatar" />}
                     <strong>{user.name}</strong>
                     {user.admin ? (
                       <ShieldCheckIcon weight="fill" aria-label="Администратор" size={22} />
