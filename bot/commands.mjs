@@ -20,7 +20,7 @@ const texts = {
   help,
 }
 
-// Telegram executes the method in the webhook response. The bot needs no API token.
+// Shared by webhook replies and the polling worker.
 export function reply(message, appURL) {
   const chat = message?.chat
   if (!Number.isSafeInteger(chat?.id) || !chat.id || typeof message.text !== 'string') return

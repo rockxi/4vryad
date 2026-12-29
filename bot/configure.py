@@ -1,4 +1,4 @@
-"""Setup or inspect @vryad4_bot. Run on the deployment host, outside the webhook container."""
+"""Setup or inspect @vryad4_bot. Run on the deployment host, outside the bot container."""
 import argparse
 import json
 import re
@@ -11,7 +11,9 @@ root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--profile', action='store_true')
 parser.add_argument('--photo', action='store_true')
-parser.add_argument('--webhook', action='store_true')
+transport = parser.add_mutually_exclusive_group()
+transport.add_argument('--webhook', action='store_true')
+transport.add_argument('--polling', action='store_true')
 options = parser.parse_args()
 
 # Only read the four simple unescaped settings used by this script.
@@ -80,6 +82,10 @@ if options.photo:
     call('setMyProfilePhoto',
          data={'photo': json.dumps({'type': 'static', 'photo': 'attach://avatar'})},
          files={'avatar': ('avatar.jpg', (root / 'avatar.jpg').read_bytes(), 'image/jpeg')})
+if options.polling:
+    if not session.proxies:
+        raise SystemExit('Set TG_API_PROXY for polling')
+    call('deleteWebhook', json={'drop_pending_updates': False})
 if options.webhook:
     secret = env.get('TG_WEBHOOK_SECRET', '')
     if not re.fullmatch(r'[a-zA-Z0-9_-]{32,256}', secret):
@@ -98,6 +104,6 @@ print(json.dumps({
     'developer_in_bio': '@rockxi' in call('getMyShortDescription')['short_description'],
     'commands': [cmd['command'] for cmd in call('getMyCommands')],
     'photos': call('getUserProfilePhotos', json={'user_id': me['id'], 'limit': 1})['total_count'],
-    'webhook': info['url'] == webhook, 'pending': info['pending_update_count'],
+    'webhook': info['url'] == webhook, 'polling_available': not info['url'], 'pending': info['pending_update_count'],
     'last_error_date': info.get('last_error_date'), 'proxy': bool(session.proxies)
 }, ensure_ascii=False))

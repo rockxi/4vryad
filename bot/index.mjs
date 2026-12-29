@@ -6,7 +6,7 @@ import { reply } from './commands.mjs'
 const limit = 512 * 1024
 const digest = (value) => createHash('sha256').update(value).digest()
 
-function inbox(filename) {
+export function inbox(filename) {
   const db = new DatabaseSync(filename)
   db.exec(
     'CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY, received INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS received_idx ON seen(received)',
@@ -17,6 +17,7 @@ function inbox(filename) {
     'DELETE FROM seen WHERE id IN (SELECT id FROM seen ORDER BY received DESC, id DESC LIMIT -1 OFFSET 18000)',
   )
   const size = db.prepare('SELECT count(*) AS total FROM seen')
+  const find = db.prepare('SELECT 1 FROM seen WHERE id = ?')
   const probe = db.prepare('SELECT 1 FROM seen LIMIT 1')
   let total = 0
   function cleanup() {
@@ -38,6 +39,7 @@ function inbox(filename) {
       total += inserted
       return inserted > 0
     },
+    seen: (id) => Boolean(find.get(id)),
     check: () => probe.get(),
     close() {
       clearInterval(timer)

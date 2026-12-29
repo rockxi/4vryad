@@ -1,0 +1,18 @@
+# Production override for a proxy bound only to the Linux host's loopback.
+# The polling worker has no listening sockets and needs no public nginx route.
+services:
+  bot:
+    command: ["node", "poll.mjs"]
+    network_mode: host
+    ports: !reset []
+    environment:
+      TG_WEBHOOK_SECRET: !reset null
+      TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN}
+      NODE_USE_ENV_PROXY: "1"
+      HTTPS_PROXY: ${TG_API_PROXY:?set TG_API_PROXY}
+    healthcheck:
+      start_period: 50s
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-Number(require('node:fs').readFileSync('/var/lib/fourbot/last-ok','utf8'))<90000?0:1)"]
