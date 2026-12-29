@@ -54,6 +54,7 @@ test('button-free theme persists on mobile and remains playable without WebGL', 
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-skin', 'clean')
   await expect(scene).toBeVisible()
+  await button('С ботом').tap()
   await button('Начать игру').tap()
   await expect(scene).toHaveAttribute('aria-label', /Для хода/)
   await scene.dispatchEvent('webglcontextlost')

@@ -12,7 +12,7 @@ import { purgeChat } from '../server/chat.ts'
 import { expireRooms } from '../server/rooms.ts'
 import { migrate } from '../server/db.ts'
 import type { Player, Room, Tournament, TournamentSummary } from '../shared/api.ts'
-import { findMentions, type ChatMessage, type ChatPlayer } from '../shared/chat.ts'
+import { findMentions, stickers, type ChatMessage, type ChatPlayer } from '../shared/chat.ts'
 
 const enabled =
   process.getuid?.() !== 0 &&
@@ -329,6 +329,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     const path = '/rooms/' + room.code
     await bob(path + '/join', {})
     const played = (await alice(path + '/move', { cell: 12, moves: 0 })).room
+    const oldText = (await alice(path + '/chat', { text: 'До обновления' })).message
     await pool.query(`ALTER TABLE rooms
       DROP CONSTRAINT rooms_valid_reason,
       ADD CONSTRAINT rooms_reason_check CHECK(reason IN ('line','draw','resign','cancel','moderation')),
@@ -338,11 +339,13 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at,
       DROP COLUMN move_log, DROP COLUMN tournament_code;
       ALTER TABLE users DROP COLUMN rated_wins;
+      ALTER TABLE chat_messages DROP COLUMN sticker;
       DROP TABLE tournament_entries, tournaments;
       ALTER TABLE unseen_timeout DROP COLUMN round;
       DROP TABLE room_rounds`)
     await migrate(pool)
     await migrate(pool)
+    assert.deepEqual((await bob(path + '/chat')).messages, [oldText])
     samePosition((await alice('/me')).room, played)
     assert.equal(played.rated, true)
     assert.equal(
@@ -1011,6 +1014,179 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
   })
 
   await t.test(
+    'the new sticker pack replaces the preview constraint once and preserves captions',
+    async () => {
+      const { room } = await alice('/rooms', hidden)
+      const path = '/rooms/' + room.code
+      const chat = path + '/chat'
+      await bob(path + '/join', {})
+      // Recreate the column-level CHECK added by the previous development build.
+      await pool.query(`ALTER TABLE chat_messages DROP COLUMN sticker;
+        ALTER TABLE chat_messages ADD COLUMN sticker text CHECK (
+          sticker IS NULL OR (room_code IS NOT NULL AND sticker IN ('wave','hello'))
+        )`)
+      await pool.query(
+        `INSERT INTO chat_messages(author_id, room_code, sticker, text, created_at)
+         VALUES ($1,$2,'wave','Старая подпись',now()-interval '4 seconds'),
+                ($1,$2,'hello','Привет!',now()-interval '3 seconds')`,
+        [room.host.id, room.code],
+      )
+      await migrate(pool)
+      const [retired, kept] = await feed(bob, chat)
+      assert.equal(retired.text, 'Старая подпись')
+      assert.ok(!('sticker' in retired))
+      assert.equal(kept.sticker, 'hello')
+      // A partially migrated database can contain both checks at once.
+      await pool.query(`ALTER TABLE chat_messages
+        ADD CONSTRAINT chat_messages_sticker_check CHECK (sticker IN ('wave','hello'))`)
+      await migrate(pool)
+      const { message } = await alice(chat, { sticker: 'sixes' })
+      assert.equal(message.sticker, 'sixes')
+      await migrate(pool)
+      assert.deepEqual(await feed(bob, chat), [retired, kept, message])
+      await bob(path + '/leave', {})
+    },
+  )
+
+  await t.test(
+    'only room players can send a sticker, with the server supplying its caption',
+    async () => {
+      const host = await chatPlayer('StickerHost')
+      const guest = await chatPlayer('StickerGuest')
+      const outsider = await chatPlayer('StickerViewer')
+      const { room } = await host.request('/rooms', open)
+      const path = '/rooms/' + room.code
+      const chat = path + '/chat'
+      const hello = { sticker: 'hello' }
+      await host.request('/chat', hello, 400)
+      await host.request(chat, hello, 403)
+      await guest.request(path + '/join', {})
+      await anon(chat, hello, 401)
+      await outsider.request(path + '/watch')
+      await outsider.request(chat, hello, 403)
+      for (const invalid of [
+        { sticker: 'unknown' },
+        { sticker: 'wave' },
+        { sticker: 'grin' },
+        { sticker: 'constructor' },
+        { sticker: '__proto__' },
+        { sticker: ' hello' },
+        { sticker: null },
+        { sticker: ['hello'] },
+        { ...hello, text: 'подмена' },
+        { ...hello, mentions: [] },
+        { ...hello, text: stickers.hello },
+        { ...hello, url: 'https://example.org/' },
+      ])
+        await guest.request(chat, invalid, 400)
+      assert.deepEqual(await feed(guest.request, chat), [])
+      const { message } = await host.request(chat, hello)
+      assert.equal(message.text, stickers.hello)
+      assert.deepEqual(await feed(guest.request, chat), [message])
+      await outsider.request(chat, undefined, 403)
+      assert.ok((await feed()).every((m) => !('sticker' in m)))
+      for (const args of [
+        [null, 'hello'],
+        [room.code, 'wave'],
+        [room.code, 'grin'],
+        [room.code, 'unknown'],
+      ]) {
+        await assert.rejects(
+          pool.query(
+            'INSERT INTO chat_messages(author_id, room_code, sticker, text) VALUES ($1,$2,$3,$4)',
+            [host.user.id, ...args, 'Привет!'],
+          ),
+          { code: '23514' },
+        )
+      }
+      await guest.request(path + '/leave', {})
+    },
+  )
+
+  await t.test(
+    'the single sticker pack has exactly twenty supported IDs in the supplied order',
+    async () => {
+      const ids = [
+        'hello',
+        'calm',
+        'laugh',
+        'sixes',
+        'whistle',
+        'smile',
+        'wink',
+        'cheer',
+        'bravo',
+        'flowers',
+        'tease',
+        'cool',
+        'kiss',
+        'sly',
+        'worried',
+        'point',
+        'hmm',
+        'facepalm',
+        'dislike',
+        'meme',
+      ]
+      assert.deepEqual(Object.keys(stickers), ids)
+      // Keep these two extra signups independent of the existing login rate-limit tests.
+      const stickerServer = await startTelegramServer()
+      const host = browser(stickerServer)
+      const guest = browser(stickerServer)
+      await host('/register', signup('PackHost'))
+      await guest('/register', signup('PackGuest'))
+      const path = '/rooms/' + (await host('/rooms', hidden)).room.code
+      const chat = path + '/chat'
+      await guest(path + '/join', {})
+      for (const [i, [sticker, text]] of Object.entries(stickers).entries()) {
+        const [sender, recipient] = i % 2 ? [host, guest] : [guest, host]
+        const { message } = await sender(chat, { sticker })
+        assert.equal(message.sticker, sticker)
+        assert.equal(message.text, text)
+        assert.deepEqual(message.mentions, [])
+        assert.deepEqual((await feed(recipient, chat)).at(-1), message)
+        // Simulate the cooldown elapsing in the disposable test database.
+        await pool.query(
+          "UPDATE chat_messages SET created_at=created_at-interval '3 seconds' WHERE id=$1",
+          [message.id],
+        )
+      }
+      assert.deepEqual(
+        (await feed(guest, chat)).map((m) => m.sticker),
+        ids,
+      )
+      await guest(path + '/leave', {})
+    },
+  )
+
+  await t.test('sticker cooldown follows the sender across devices without delaying text', async () => {
+    const host = await chatPlayer('StickerLimit')
+    const { request: guest } = await chatPlayer('StickerPartner')
+    const device = browser(telegramUrl)
+    await device('/login', host.credentials)
+    const path = '/rooms/' + (await host.request('/rooms', hidden)).room.code
+    const chat = path + '/chat'
+    await guest(path + '/join', {})
+    const attempts = await Promise.all(
+      [host.request, device].map((request) => request(chat, { sticker: 'hello' }, [200, 429])),
+    )
+    assert.equal(attempts.filter(({ message }) => message).length, 1)
+    for (let i = 0; i < 12; i++) await device(chat, { sticker: 'meme' }, 429)
+    const { message: text } = await host.request(chat, { text: stickers.hello })
+    assert.ok(!('sticker' in text))
+    const { message: reply } = await guest(chat, { sticker: 'bravo' })
+    assert.deepEqual(await feed(device, chat), [attempts.find((r) => r.message).message, text, reply])
+    await guest(path + '/leave', {})
+    const next = '/rooms/' + (await host.request('/rooms', open)).room.code
+    await guest(next + '/join', {})
+    await host.request(next + '/chat', { sticker: 'laugh' }, 429)
+    // Only the accepted sticker and the first text count toward the 12-message limit.
+    for (let i = 0; i < 10; i++) await device(next + '/chat', { text: 'Ход' })
+    await host.request(next + '/chat', { text: 'Лишнее' }, 429)
+    await guest(next + '/leave', {})
+  })
+
+  await t.test(
     'chat retention and pagination isolate both feeds, expire before cleanup, and cascade mentions',
     async () => {
       const sender = await chatPlayer('ChatHistory')
@@ -1177,6 +1353,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
                     created_at,finished_at`
     const prior = await pool.query(`SELECT ${fields} FROM rooms WHERE code=$1`, [code])
     const { message } = await guest(path + '/chat', { text: 'Ещё партию?' })
+    const { message: sticker } = await guest(path + '/chat', { sticker: 'cheer' })
     const { id: offerId } = (await guest(rematch, offer)).room.rematch
     const accept = { action: 'accept', round: 1, offerId }
     const attempts = await Promise.all([0, 1].map(() => host(rematch, accept, [200, 409])))
@@ -1195,7 +1372,8 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     samePosition((await guest('/me')).room, next)
     const history = await pool.query(`SELECT ${fields} FROM room_rounds WHERE code=$1`, [code])
     assert.deepEqual(history.rows, prior.rows)
-    assert.deepEqual(await feed(host, path + '/chat'), [message])
+    const { message: reply } = await host(path + '/chat', { sticker: 'bravo' })
+    assert.deepEqual(await feed(host, path + '/chat'), [message, sticker, reply])
     await root(path + '/chat', undefined, 403)
     await anon(path + '/watch', undefined, 404)
 
@@ -1471,6 +1649,8 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       const leftRoute = '/rooms/' + left.room
       const rightRoute = '/rooms/' + right.room
       const game = await watch(right.room!)
+      const { message } = await player(right.a)(rightRoute + '/chat', { sticker: 'hmm' })
+      assert.deepEqual(await feed(player(right.b), rightRoute + '/chat'), [message])
       assert.ok(game.clock.startedAt! - game.serverNow > 10_000)
       assert.equal(game.mode, 'timed')
       assert.equal(game.seconds, 15)
@@ -1490,6 +1670,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       for (const spectator of [winner, loser]) {
         samePosition((await spectator(rightRoute + '/watch')).room, game)
         await spectator(rightRoute + '/chat', undefined, 403)
+        await spectator(rightRoute + '/chat', { sticker: 'sixes' }, 403)
         await spectator(rightRoute + '/move', { cell: 4, moves: 0 }, 403)
       }
       await elapse(right.room!, 31_000)

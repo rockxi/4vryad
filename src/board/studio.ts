@@ -8,6 +8,7 @@ import {
 } from 'three'
 
 import { finishes } from './finishes.ts'
+import { industrialBoard } from './industrial.ts'
 import type { Skin } from './skins.ts'
 
 // The board is always horizontal and the pieces are always stacked. Project
@@ -19,6 +20,11 @@ export function studio(skin: Skin = 'classic') {
       towers: { value: new Float32Array(25 * 3) },
       count: { value: 0 },
       radius: { value: 0.31 },
+      ringColors: {
+        value: industrialBoard.palette.flatMap((rgb) =>
+          [rgb >> 16, (rgb >> 8) & 255, rgb & 255].map((v) => v / 255),
+        ),
+      },
     },
     vertexShader: `
       attribute vec4 paint;
@@ -39,6 +45,7 @@ export function studio(skin: Skin = 'classic') {
       uniform vec3 towers[25];
       uniform int count;
       uniform float radius;
+      uniform vec3 ringColors[5];
 
       float visibility() {
         float light = 1.0;

@@ -98,7 +98,7 @@ test('two players register, join, reload, play a 3D match, resign and cancel', a
 
     await test.step('register while creating a private room, join by copied invitation', async () => {
       await host.goto('/')
-      await button(host, 'Онлайн').click()
+      await expect(button(host, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
       await button(host, 'По коду').click()
       await button(host, 'Белые').click()
       await button(host, 'Создать комнату').click()
@@ -146,6 +146,8 @@ test('two players register, join, reload, play a 3D match, resign and cancel', a
     await test.step('cancel waiting and resign a public game after a second join', async () => {
       await button(host, 'Новая игра').click()
       await button(guest, 'Новая игра').click()
+      for (const page of [host, guest])
+        await expect(button(page, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
       await button(host, 'Открытая').click()
       await button(host, 'Чёрные').click()
       await button(host, 'Создать комнату').click()

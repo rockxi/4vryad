@@ -1,7 +1,14 @@
 import type { Express } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import type { Pool } from 'pg'
-import { findMentions, mentionCandidates, type ChatPlayer, type Mention } from '../shared/chat.ts'
+import {
+  findMentions,
+  mentionCandidates,
+  stickers,
+  type ChatPlayer,
+  type Mention,
+  type Sticker,
+} from '../shared/chat.ts'
 import { HttpError, transaction } from './db.ts'
 import { enqueue } from './notifications.ts'
 
@@ -32,6 +39,27 @@ function messageText(raw: unknown) {
   )
     throw new HttpError(400, 'Введите сообщение от 1 до 500 символов')
   return text
+}
+
+function content(
+  input: Record<string, unknown>,
+  room: string | null,
+): { text: string; sticker?: Sticker } {
+  const keys = Object.keys(input)
+  if (Object.hasOwn(input, 'sticker')) {
+    if (!room) throw new HttpError(400, 'Стикеры доступны только в чате партии')
+    if (
+      keys.length !== 1 ||
+      typeof input.sticker !== 'string' ||
+      !Object.hasOwn(stickers, input.sticker)
+    )
+      throw new HttpError(400, 'Выберите один стикер из набора')
+    const sticker = input.sticker as Sticker
+    return { sticker, text: stickers[sticker] }
+  }
+  if (keys.some((key) => key !== 'text' && key !== 'mentions'))
+    throw new HttpError(400, 'Проверьте формат сообщения')
+  return { text: messageText(input.text) }
 }
 
 function resolveMentions(rows: Mention[], text: string, input: unknown = [], room: string | null) {
@@ -77,6 +105,9 @@ export function registerChat(app: Express, pool: Pool) {
     limit: 12,
     skip: (_, res) => !res.locals.user,
     keyGenerator: (_, res) => res.locals.user.id,
+    // A double tap rejected by the sticker cooldown must not use the text budget.
+    skipFailedRequests: true,
+    requestWasSuccessful: (req, res) => !req.body.sticker || res.statusCode !== 429,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: { error: 'Слишком много сообщений. Подождите несколько секунд' },
@@ -103,14 +134,14 @@ export function registerChat(app: Express, pool: Pool) {
     // One snapshot for access and content, without locking the game during
     // polling. An empty authorized feed yields one row with a null message.
     const { rows } = await pool.query(
-      `SELECT m.id, m.text, m.created_at AS "createdAt",
+      `SELECT m.id, m.text, m.sticker, m.created_at AS "createdAt",
          json_build_object('id', u.id, 'name', u.name, 'rating', u.rating,
            'avatar', CASE WHEN u.status='active' THEN u.avatar END) AS author,
          COALESCE((SELECT json_agg(json_build_object('id', x.user_id, 'name', x.name) ORDER BY x.position)
                    FROM chat_mentions x WHERE x.message_id=m.id), '[]') AS mentions
        FROM (${room ? participant : 'SELECT NULL::text AS code'}) AS scope
        LEFT JOIN LATERAL (
-         SELECT id, author_id, text, created_at FROM chat_messages
+         SELECT id, author_id, text, sticker, created_at FROM chat_messages
          WHERE room_code ${room ? '=scope.code' : 'IS NULL'} AND created_at > ${cutoff}
          ORDER BY created_at DESC, id DESC LIMIT 60
        ) m ON true
@@ -119,22 +150,23 @@ export function registerChat(app: Express, pool: Pool) {
       room ? [room, res.locals.user.id] : [],
     )
     if (!rows.length) throw forbidden()
+    for (const message of rows) if (message.sticker === null) delete message.sticker
     res.json({ messages: rows[0].id ? rows : [] })
   })
 
   app.post(routes, limit, async (req, res) => {
     if (!res.locals.user) throw denied()
-    if (Object.keys(req.body).some((key) => key !== 'text' && key !== 'mentions'))
-      throw new HttpError(400, 'Проверьте формат сообщения')
     const room = roomCode(req.params.code)
-    const text = messageText(req.body.text)
+    const body = content(req.body, room)
+    const { text, sticker } = body
     const names = room ? [] : [...new Set(mentionCandidates(text).map(({ name }) => name))]
     const message = await transaction(pool, async (db) => {
-      // Acquire player locks in the same UUID order as game moves and Elo.
+      // Stickers have only one author to lock. Serialize that player's sends
+      // across sessions before checking the cooldown in a fresh SQL snapshot.
       const { rows: players } = await db.query<ChatPlayer>(
         `SELECT id, name, rating, avatar FROM users WHERE status='active'
          AND (id=$1 OR chat_name_key(name)=ANY(ARRAY(SELECT chat_name_key(n) FROM unnest($2::text[]) n)))
-         ORDER BY id FOR SHARE`,
+         ORDER BY id FOR ${sticker ? 'NO KEY UPDATE' : 'SHARE'}`,
         [res.locals.user.id, names],
       )
       const author = players.find(({ id }) => id === res.locals.user.id)
@@ -146,6 +178,14 @@ export function registerChat(app: Express, pool: Pool) {
       if (!live.rowCount) throw denied()
       if (room && !(await db.query(participant + ' FOR SHARE', [room, author.id])).rowCount)
         throw forbidden()
+      if (sticker) {
+        const recent = await db.query(
+          `SELECT 1 FROM chat_messages WHERE author_id=$1 AND sticker IS NOT NULL
+           AND created_at > statement_timestamp() - interval '2 seconds' LIMIT 1`,
+          [author.id],
+        )
+        if (recent.rowCount) throw new HttpError(429, 'Стикеры можно отправлять раз в 2 секунды')
+      }
       const mentions = resolveMentions(
         players.map(({ id, name }) => ({ id, name })),
         text,
@@ -155,9 +195,9 @@ export function registerChat(app: Express, pool: Pool) {
       const {
         rows: [saved],
       } = await db.query(
-        `INSERT INTO chat_messages(room_code, author_id, text)
-         VALUES ($1, $2, $3) RETURNING id, created_at AS "createdAt"`,
-        [room, author.id, text],
+        `INSERT INTO chat_messages(room_code, author_id, text, sticker)
+         VALUES ($1, $2, $3, $4) RETURNING id, created_at AS "createdAt"`,
+        [room, author.id, text, sticker],
       )
       if (mentions.length) {
         await db.query(
@@ -177,7 +217,7 @@ export function registerChat(app: Express, pool: Pool) {
           })
         }
       }
-      return { ...saved, text, author, mentions }
+      return { ...saved, ...body, author, mentions }
     })
     res.json({ message })
   })

@@ -2,6 +2,36 @@ import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).first()
 
+async function checkLobby(page: Page, press: 'tap' | 'click') {
+  const tabs = page.getByRole('group', { name: 'Соперник' }).getByRole('button')
+  const online = button(page, 'Онлайн')
+  const bot = button(page, 'С ботом')
+  const expectOnline = async () => {
+    await expect(online).toHaveAttribute('aria-pressed', 'true')
+    await expect(bot).toHaveAttribute('aria-pressed', 'false')
+    await expect(button(page, 'Создать комнату')).toBeEnabled()
+    await expect(button(page, 'Найти комнату или ввести код')).toBeVisible()
+    await expect(button(page, 'Начать игру')).toHaveCount(0)
+  }
+  await expect(tabs).toHaveText(['Онлайн', 'Турниры', 'С ботом'])
+  await expectOnline()
+  const edges = await tabs.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { left, right } = button.getBoundingClientRect()
+      return { left, right }
+    }),
+  )
+  expect(edges[0].right).toBeLessThanOrEqual(edges[1].left)
+  expect(edges[1].right).toBeLessThanOrEqual(edges[2].left)
+  await bot[press]()
+  await expect(bot).toHaveAttribute('aria-pressed', 'true')
+  await expect(online).toHaveAttribute('aria-pressed', 'false')
+  await expect(button(page, 'Начать игру')).toBeEnabled()
+  await expect(button(page, 'Создать комнату')).toHaveCount(0)
+  await page.getByRole('button', { name: /На главную/ })[press]()
+  await expectOnline()
+}
+
 test('guide, view controls, chip editor, background, STL and preference storage', async ({ page }) => {
   await page.goto('/')
   await button(page, 'Как играть').click()
@@ -47,6 +77,9 @@ test('the AI plays each level, resumes, and lets the player end a game', async (
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('/')
+  await test.step('desktop lobby defaults to online and the logo restores it', () =>
+    checkLobby(page, 'click'))
+  await button(page, 'С ботом').click()
   for (const level of ['Лёгкий', 'Средний', 'Сложный']) {
     await button(page, level).click()
     await button(page, 'Чёрные').click()
@@ -62,6 +95,7 @@ test('the AI plays each level, resumes, and lets the player end a game', async (
     await expect(page.getByText(level, { exact: true })).toBeVisible()
     await button(page, 'Завершить').click()
     await button(page, 'Завершить игру').click()
+    await expect(button(page, 'С ботом')).toHaveAttribute('aria-pressed', 'true')
     await expect(button(page, 'Начать игру')).toBeVisible()
   }
   expect(errors).toEqual([])
@@ -70,12 +104,15 @@ test('the AI plays each level, resumes, and lets the player end a game', async (
 test('touch screens including square layouts keep the board in reach', async ({ browser, baseURL }) => {
   const page = await browser.newPage({
     baseURL,
+    viewport: { width: 320, height: 568 },
     isMobile: true,
     hasTouch: true,
     reducedMotion: 'reduce',
   })
   try {
     await page.goto('/')
+    await test.step('phone lobby defaults to online and the logo restores it', () =>
+      checkLobby(page, 'tap'))
     for (const [width, height] of [
       [320, 568],
       [390, 844],
@@ -89,6 +126,11 @@ test('touch screens including square layouts keep the board in reach', async ({ 
     ]) {
       await page.setViewportSize({ width, height })
       await expect(page.locator('h1')).toBeAttached()
+      await button(page, 'Онлайн').tap()
+      await expect(button(page, 'Создать комнату')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+      await button(page, 'С ботом').tap()
+      await expect(button(page, 'Начать игру')).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
       const nav = await page.locator('nav').boundingBox(),
         bot = await page.locator('.mascot').boundingBox()
@@ -118,6 +160,7 @@ test('playable fallback when WebGL is unavailable', async ({ page }) => {
     } as typeof original
   })
   await page.goto('/')
+  await button(page, 'С ботом').click()
   await button(page, 'Начать игру').click()
   await expect(page.locator('.flat-board button')).toHaveCount(25)
   await page.locator('.flat-board button').nth(12).click()

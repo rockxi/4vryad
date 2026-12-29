@@ -432,7 +432,7 @@ main.with-chat {
 }
 
 .setup .segments.game-tabs {
-  grid-template-columns: 1fr 1fr 1.08fr;
+  grid-template-columns: 1fr 1.08fr 1fr;
   gap: 2px;
   padding-inline: 4px;
 }
@@ -444,7 +444,7 @@ main.with-chat {
 .setup .game-tabs svg {
   font-size: 19px;
 }
-.setup .game-tabs button:last-child svg {
+.setup .game-tabs .tournament-icon {
   color: #f5a400;
 }
 .cup-round-label {

@@ -10,7 +10,7 @@ const white = (page: Page) => page.getByRole('timer', { name: 'Время бел
 const black = (page: Page) => page.getByRole('timer', { name: 'Время чёрных' })
 
 async function openRoom(host: Page, mode: 'Блиц' | 'Ограничение по времени', limit: string) {
-  await button(host, 'Онлайн').click()
+  await expect(button(host, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
   await button(host, 'Белые').click()
   await button(host, 'По коду').click()
   await host.getByRole('button', { name: /^Режим игры/ }).click()
@@ -24,7 +24,7 @@ async function openRoom(host: Page, mode: 'Блиц' | 'Ограничение �
 }
 
 async function join(guest: Page, code: string, hostName: string, label: string) {
-  await button(guest, 'Онлайн').click()
+  await expect(button(guest, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
   await button(guest, 'Найти комнату или ввести код').click()
   const dialog = guest.getByRole('dialog')
   await dialog.getByLabel('Код комнаты').fill(code.toLowerCase())
@@ -87,7 +87,8 @@ test('private timed rooms settle unattended, report Elo on reconnect, and suppor
     await test.step('logo cancels a waiting room and returns to the default lobby', async () => {
       const code = await openRoom(host, 'Блиц', '3 мин')
       await logo(host).click()
-      await expect(button(host, 'Начать игру')).toBeVisible()
+      await expect(button(host, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
+      await expect(button(host, 'Создать комнату')).toBeVisible()
       expect((await guest.request.get('/api/rooms/' + code + '/preview')).status()).toBe(404)
     })
 
@@ -133,7 +134,8 @@ test('private timed rooms settle unattended, report Elo on reconnect, and suppor
         await expect(page.getByText('1184 Elo', { exact: true })).toBeVisible()
         await expect(page.getByText('1216 Elo', { exact: true })).toBeVisible()
         await logo(page).click()
-        await expect(button(page, 'Начать игру')).toBeVisible()
+        await expect(button(page, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
+        await expect(button(page, 'Создать комнату')).toBeVisible()
       }
     })
 

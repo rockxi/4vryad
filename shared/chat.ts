@@ -1,9 +1,34 @@
+export const stickers = {
+  hello: 'Привет!',
+  calm: 'Без слов',
+  laugh: 'Ха-ха!',
+  sixes: 'Две шестёрки',
+  whistle: 'Свист',
+  smile: 'Улыбка',
+  wink: 'Подмигивание',
+  cheer: 'Ура!',
+  bravo: 'Браво!',
+  flowers: 'Цветы',
+  tease: 'Дразнюсь',
+  cool: 'Круто!',
+  kiss: 'Поцелуй',
+  sly: 'Хитрый план',
+  worried: 'Волнуюсь',
+  point: 'Попался!',
+  hmm: 'Думаю…',
+  facepalm: 'Рука-лицо',
+  dislike: 'Не одобряю',
+  meme: 'Мем со слезами',
+} as const
+export type Sticker = keyof typeof stickers
+
 export type ChatPlayer = { id: string; name: string; rating: number; avatar?: string | null }
 export type Mention = { id: string; name: string }
 export type ChatMessage = {
   id: string
   author: ChatPlayer
   text: string
+  sticker?: Sticker
   mentions: Mention[]
   createdAt: string
 }

@@ -69,16 +69,16 @@ export function Setup(p: SetupProps) {
       <h1>Новая игра</h1>
       {!p.online && <img className="mascot" src="/bot.png" alt="" />}
       <div className="segments game-tabs" role="group" aria-label="Соперник">
-        <button aria-pressed={!p.online} onClick={() => p.setOnline(false)}>
-          <RobotIcon weight="fill" />С ботом
-        </button>
         <button aria-pressed={p.online} onClick={() => p.setOnline(true)}>
           <UsersIcon weight="fill" />
           Онлайн
         </button>
         <button disabled={p.busy} onClick={p.tournaments}>
-          <TrophyIcon weight="fill" />
+          <TrophyIcon className="tournament-icon" weight="fill" />
           Турниры
+        </button>
+        <button aria-pressed={!p.online} onClick={() => p.setOnline(false)}>
+          <RobotIcon weight="fill" />С ботом
         </button>
       </div>
       <ModeButton value={p.timeControl} onClick={p.chooseMode} />

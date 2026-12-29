@@ -75,8 +75,8 @@ const toy = `
   }
 `
 
-// A turned face scatters light along the local radius, yielding opposite
-// softbox highlights. Suppress individual cuts as they become subpixel.
+// Intersect the reflected ray with two long lights above the table. Their
+// position is fixed in world space, the grain stays in object space.
 const machined = `
   float r = length(local.xz);
   float cut = chip ? (N.y > .7 ? r : local.y) : p.z + p.x * .038 + p.y * .35;
@@ -84,34 +84,55 @@ const machined = `
   float fine = sin(cut*741. + sin(cut*163.)) * (1.-smoothstep(.002,.006,footprint));
   float lines = sin(353.*cut+1.6*sin(cut*87.)) * (1.-smoothstep(.005,.013,footprint));
   float grain = .044*fine + .038*lines + .014*sin(124.*cut+sin(43.*cut));
-  vec3 steel = vec3(.93,.97,1.);
-  float panel = dot(R,normalize(vec3(.9,.06,.42)));
-  float strip = exp(-32.*pow(abs(panel-.24),2.)) + .83*exp(-65.*pow(abs(panel+.74),2.));
+  vec3 steel = vec3(.88,.94,1.);
+  vec2 hit = p.xz + R.xz * ((4.25-p.y) / max(.06, R.y));
+  vec2 axis = vec2(.940,.342);
+  float crossLight = dot(hit,axis);
+  float falloff = 1.-smoothstep(4.7,8.2,abs(dot(hit,vec2(-axis.y,axis.x))));
+  float d = abs(crossLight + 1.42);
+  float keyBox = .72*exp(-2.3*d*d) + .28*(1.-smoothstep(.07,.44,d));
+  float fillBox = .62*exp(-1.05*pow(abs(crossLight-1.85),2.));
+  vec3 overhead = (steel*keyBox + vec3(1.,.94,.84)*fillBox) * falloff * smoothstep(.08,.45,R.y);
+
+  // Vertical strip lights in the curved walls and polished bevels.
+  vec2 side = R.xz / max(.01,length(R.xz));
+  float panel = dot(side,axis);
+  float strip = exp(-28.*pow(abs(panel-.24),2.)) + .94*exp(-94.*pow(abs(panel+.74),2.));
+  strip *= 1.-smoothstep(.93,1.,abs(R.y));
   if (chip) {
     vec2 radial = local.xz / max(.002,r);
     vec2 halfLight = V.xz+L.xz*1.38;
     halfLight /= max(.035,length(halfLight));
     float along = dot(radial,halfLight);
     float across = dot(radial,vec2(-halfLight.y,halfLight.x));
-    float spin = .25*pow(abs(along),8.) + .18*pow(abs(across),10.);
-    spin += .14*pow(abs(along),44.) + .04*along;
+    float spin = .30*pow(abs(along),8.) + .19*pow(abs(across),10.);
+    spin += .19*pow(abs(along),44.) + .05*along;
     float lid = smoothstep(.9,.99,N.y);
     if (finish.a > .6) {
-      float brushed = .72 + spin + grain + .12*softbox*softbox;
-      float reflected = .48 + .31*sky + .19*panel + .52*strip + .34*sheen;
-      color = finish.rgb * mix(reflected+grain,brushed,lid);
-      color += steel * (.085*rim + .055*key);
+      float brushed = .59 + spin + grain + .08*softbox*softbox;
+      float reflected = .35 + .33*sky + .17*panel + .62*strip + .31*sheen;
+      color = finish.rgb * (mix(reflected+grain,brushed,lid) + .29*overhead);
+      color += steel * (.14*rim + .055*key);
+
+      // The lower rim also catches the coloured insert below the piece.
+      vec2 bounce = local.xz + R.xz * ((p.y-.02)/max(.05,-R.y));
+      float band = (1.-smoothstep(.012,.108,abs(length(bounce)-.35))) * smoothstep(.0,.25,-R.y);
+      int column = int(clamp(round(p.x-local.x)+2.,0.,4.));
+      color = mix(color,ringColors[column],.43*band);
     } else {
       color = finish.rgb * (.56+.41*sky+.19*key+grain);
       float satin = smoothstep(-.22,.32,local.x*.61 + local.z + R.x*.1);
       color += steel * (.043*strip + .11*rim + .052*sheen + .14*grain - .048*lid*satin);
     }
   } else if (finish.a > .5) {
-    float brushed = .65 + .36*sky + .21*key + .98*grain + .16*strip;
-    color = finish.rgb * (brushed + .20*R.x);
-    color += steel * (.19*sheen + .05*rim);
+    float brushed = .43 + .32*sky + .19*key + grain + .30*strip*(1.-abs(N.y));
+    color = finish.rgb * (brushed + .17*R.x);
+    color += steel * (.16*sheen + .14*rim);
+    color += overhead * (.32 + .13*rim + grain) * smoothstep(.08,.31,finish.g);
   } else if (finish.g > finish.r*1.4 || finish.r > finish.g*1.4 || finish.b > finish.g*1.4) {
     color = max(color,finish.rgb);
+  } else {
+    color += overhead * (.055 + .18*smoothstep(.54,.72,finish.g));
   }
 `
 

@@ -1,0 +1,146 @@
+.game-sticker {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  user-select: none;
+}
+.sticker-slot {
+  display: contents;
+}
+.sticker-slot button .game-sticker,
+.chat-at .game-sticker {
+  width: 32px;
+  height: 32px;
+}
+.chat-bubble .game-sticker {
+  width: 105px;
+  margin: 4px auto 0;
+}
+.veil.sticker-veil {
+  z-index: 14;
+  backdrop-filter: blur(3px);
+}
+.dialog.sticker-picker {
+  z-index: 15;
+  width: min(476px, 100vw - 24px);
+  padding: clamp(12px, 3.8vw, 20px);
+}
+.sticker-picker .dialog-header {
+  margin-bottom: 2px;
+}
+.sticker-picker p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+.sticker-grid {
+  --columns: 5;
+  --size: calc(25dvh - 53px);
+  display: grid;
+  gap: clamp(4px, 1.5vw, 8px);
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+}
+.sticker-grid button {
+  background: var(--pale);
+  padding: clamp(4px, 1.2vw, 7px);
+  border-radius: var(--radius, 14px);
+  min-height: 44px;
+}
+.sticker-grid button:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+.sticker-grid .game-sticker {
+  width: min(100%, max(36px, var(--size)));
+  border-radius: 8%;
+}
+.sticker-picker .error {
+  margin: 10px 0 0;
+}
+.stage {
+  position: relative;
+}
+.sticker-flash {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: clamp(60px, min(12vw, 14dvh), 110px);
+  pointer-events: none;
+  user-select: none;
+  display: grid;
+  justify-items: center;
+  filter: drop-shadow(0 4px 6px #08153244);
+}
+.sticker-flash[data-own='true'] {
+  top: 0;
+  bottom: auto;
+  left: auto;
+  right: 0;
+}
+.sticker-flash bdi {
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 850;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: white;
+  background: #111c39e8;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sticker-flash {
+    animation:
+      sticker-pop 0.32s cubic-bezier(0.2, 1.5, 0.5, 1),
+      sticker-fade 0.24s ease 3.26s forwards;
+  }
+  @keyframes sticker-pop {
+    from {
+      opacity: 0;
+      transform: translateY(12px) rotate(-12deg) scale(0.5);
+    }
+  }
+  @keyframes sticker-fade {
+    to {
+      opacity: 0;
+      transform: translateY(-8px);
+    }
+  }
+}
+@media (max-width: 420px) and (min-height: 510px) {
+  .sticker-grid {
+    --columns: 4;
+    --size: calc(20dvh - 42px);
+  }
+}
+@media (max-height: 445px) {
+  .dialog.sticker-picker {
+    padding-block: 8px;
+    max-height: calc(100dvh - 16px);
+  }
+  .sticker-picker p {
+    display: none;
+  }
+  .sticker-grid {
+    --size: calc(25dvh - 34px);
+    gap: 4px;
+    margin-top: 6px;
+  }
+  .sticker-grid button {
+    padding-block: 3px;
+  }
+}
+@media (max-width: 380px) {
+  .expanded .tools:has(.sticker-slot) {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+}
+@media (max-width: 380px), (min-width: 610px) and (max-width: 719px) {
+  .app:not(.expanded) .tools:has(.sticker-slot) .drag {
+    display: none;
+  }
+}

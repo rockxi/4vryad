@@ -242,6 +242,37 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS chat_recent ON chat_messages(room_code, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS chat_expiration ON chat_messages(created_at);
 CREATE INDEX IF NOT EXISTS chat_author ON chat_messages(author_id);
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS sticker text;
+-- Replace the preview collection once. Retired stickers keep their original
+-- text and their place in the conversation, without pointing to a new image.
+DO $$
+DECLARE
+  previous text;
+  allowed CONSTANT text[] := ARRAY[
+    'hello','calm','laugh','sixes','whistle','smile','wink','cheer','bravo','flowers',
+    'tease','cool','kiss','sly','worried','point','hmm','facepalm','dislike','meme'
+  ];
+BEGIN
+  -- A column CHECK that also references room_code can be named like a
+  -- table CHECK. Only remove a legacy check that uses the sticker column.
+  FOR previous IN
+    SELECT c.conname FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+    WHERE c.conrelid='chat_messages'::regclass AND c.contype='c' AND a.attname='sticker'
+      AND c.conname IN ('chat_messages_check','chat_messages_sticker_check')
+  LOOP
+    EXECUTE format('ALTER TABLE chat_messages DROP CONSTRAINT %I', previous);
+  END LOOP;
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='chat_messages'::regclass
+                 AND conname='chat_messages_sticker_pack') THEN
+    UPDATE chat_messages SET sticker=NULL
+      WHERE sticker IS NOT NULL AND (room_code IS NULL OR sticker <> ALL(allowed));
+    EXECUTE format('ALTER TABLE chat_messages ADD CONSTRAINT chat_messages_sticker_pack
+      CHECK (sticker IS NULL OR (room_code IS NOT NULL AND sticker=ANY(%L::text[])))', allowed);
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS chat_sticker_author ON chat_messages(author_id, created_at DESC)
+  WHERE sticker IS NOT NULL;
 
 -- Keep the selected name so @mentions still match their original text
 -- after renames. Remove the link if the target account is deleted.

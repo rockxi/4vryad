@@ -159,7 +159,7 @@ test('players find one another, accept a friend request, decline a rated challen
     await test.step('the rating switch is also available when creating ordinary rooms and tournaments', async () => {
       await phone.bringToFront()
       await phone.setViewportSize({ width: 720, height: 720 })
-      await button(phone, 'Онлайн').tap()
+      await expect(button(phone, 'Онлайн')).toHaveAttribute('aria-pressed', 'true')
       await expect(button(phone, 'На рейтинг')).toHaveAttribute('aria-pressed', 'true')
       await button(phone, 'Без рейтинга').tap()
       const creating = phone.waitForResponse(

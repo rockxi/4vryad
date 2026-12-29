@@ -124,6 +124,8 @@ function App() {
   const [wide, setWide] = useState(wideScreen.matches)
   const [collapsed, setCollapsed] = useState(false)
   const [dockTarget, setDockTarget] = useState<HTMLDivElement | null>(null)
+  const [stickerTarget, setStickerTarget] = useState<HTMLSpanElement | null>(null)
+  const [boardStage, setBoardStage] = useState<HTMLDivElement | null>(null)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
@@ -138,7 +140,6 @@ function App() {
   const [startLink, setStartLink] = useState(false)
   const [pending, setPending] = useState('')
   const [inviteCode, setInviteCode] = useState(invitation)
-  const [online, setOnline] = useState(!!invitation)
   const [level, setLevel] = useSaved<Level>('level', 2)
   const [choice, setChoice] = useSaved<Choice>('color', 'white')
   const [privateRoom, setPrivate] = useState(false)
@@ -161,6 +162,7 @@ function App() {
   const [big, expand] = useState(false)
   const ai = useLocal(user)
   const { local } = ai
+  const [online, setOnline] = useState(!local || !!invitation)
   const match = room ?? local
   const showTournaments = page !== null && !match && !settings
   const visibleCode = room?.tournament || page
@@ -330,7 +332,7 @@ function App() {
   function home() {
     if (playing || busy) return
     customize(false)
-    setOnline(false)
+    setOnline(true)
     setPage(null)
     window.scrollTo(0, 0)
     if (room?.status === 'waiting') {
@@ -762,6 +764,8 @@ function App() {
                 initialGlobal={openMentions && !launchHandled.current}
                 docked={docked}
                 dockTarget={dockTarget}
+                stickerTarget={stickerTarget}
+                stage={boardStage}
                 open={docked ? showDock : chatOpen}
                 toggle={docked ? (next) => setCollapsed(!next) : setChatOpen}
                 rematchNotice={
@@ -929,7 +933,7 @@ function App() {
               )}
             </aside>
             <div className="table">
-              <div className="stage">
+              <div className="stage" ref={setBoardStage}>
                 <Board3D
                   skin={skin}
                   mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
@@ -990,6 +994,9 @@ function App() {
                   </button>
                 )}
                 <div>
+                  {inChatRoom && room.status === 'playing' && !settings && (
+                    <span className="sticker-slot" ref={setStickerTarget} />
+                  )}
                   <button
                     aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
                     title={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}

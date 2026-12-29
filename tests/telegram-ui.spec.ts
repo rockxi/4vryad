@@ -137,7 +137,8 @@ test('a signed launch is attempted only inside the Telegram client, failure does
     return route.abort()
   })
   await page.goto(url)
-  await expect(page.getByRole('button', { name: 'Начать игру' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Онлайн' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Создать комнату' })).toBeEnabled()
   expect([auth, me]).toEqual([0, 1])
   await page.addInitScript(() => {
     Object.assign(window, {
@@ -155,6 +156,7 @@ test('a signed launch is attempted only inside the Telegram client, failure does
   expect(page.url()).not.toContain('tgWebAppData')
   await expect(page.locator('html')).toHaveAttribute('data-web_app_ready', 'true')
   await expect(page.locator('html')).toHaveAttribute('data-web_app_expand', 'true')
+  await page.getByRole('button', { name: 'С ботом' }).click()
   await page.getByRole('button', { name: 'Начать игру' }).click()
   await expect(page.getByRole('button', { name: 'Завершить' })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('data-web_app_setup_closing_behavior', 'true')

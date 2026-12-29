@@ -21,7 +21,16 @@ import {
   XIcon,
 } from '@phosphor-icons/react'
 import type { Room, User } from '../shared/api'
-import { findMentions, type ChatMessage, type ChatPlayer, type Mention } from '../shared/chat'
+import {
+  findMentions,
+  stickers,
+  type Sticker,
+  type ChatMessage,
+  type ChatPlayer,
+  type Mention,
+} from '../shared/chat'
+import { GameSticker } from './Sticker'
+import { StickerFlash, StickerPicker } from './StickerPicker'
 import { ApiError, request } from './api'
 import { PlayerClock } from './Clocks'
 import { PlayerLink } from './PlayerLink'
@@ -37,6 +46,8 @@ type Props = {
   login: () => void
   docked?: boolean
   dockTarget?: HTMLElement | null
+  stickerTarget: HTMLElement | null
+  stage: HTMLElement | null
   rematchNotice?: ReactNode
   initialGlobal?: boolean
 }
@@ -48,7 +59,7 @@ const denied = (err: unknown) => err instanceof ApiError && [401, 403, 404].incl
 const tagged = (message: ChatMessage, id?: string) => message.mentions.some((m) => m.id === id)
 
 // Each channel owns its history, composer and pending writes, even when the other one is visible.
-function useChannel(path: string | null, open: boolean, userId?: string) {
+function useChannel(path: string | null, open: boolean, userId?: string, live = false) {
   const [messages, setMessages] = useState<ChatMessage[]>()
   const [draft, setDraft] = useState('')
   const [chosen, setChosen] = useState<Mention[]>([])
@@ -87,7 +98,7 @@ function useChannel(path: string | null, open: boolean, userId?: string) {
         setError(failed(err))
       } finally {
         if (active && !document.hidden && current === revision.current)
-          timer = setTimeout(poll, open ? 2000 : 6000)
+          timer = setTimeout(poll, live ? 1200 : open ? 2000 : 6000)
       }
     }
     void poll()
@@ -97,7 +108,7 @@ function useChannel(path: string | null, open: boolean, userId?: string) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [path, open])
+  }, [path, open, live])
 
   const newest = messages?.at(-1)
   const cursor = newest ? newest.createdAt + '/' + newest.id : ''
@@ -113,9 +124,9 @@ function useChannel(path: string | null, open: boolean, userId?: string) {
       ? messages.filter((m) => m.author.id !== userId && m.createdAt + '/' + m.id > lastRead)
       : []
 
-  async function send() {
+  async function send(sticker?: Sticker) {
     const text = draft.trim()
-    if (!path || !text || sending) return
+    if (!path || (!text && !sticker) || sending) return false
     const found = chosen.length ? findMentions(text, chosen) : []
     const mentions = chosen.filter((m) => found.some((tag) => tag.mention.id === m.id))
     setSending(true)
@@ -123,22 +134,26 @@ function useChannel(path: string | null, open: boolean, userId?: string) {
     try {
       const result = await request<{ message: ChatMessage }>(
         path,
-        mentions.length ? { text, mentions } : { text },
+        sticker ? { sticker } : mentions.length ? { text, mentions } : { text },
       )
       writes.current++
       setError('')
       setMessages((prev = []) =>
         prev.some((m) => m.id === result.message.id) ? prev : [...prev, result.message].slice(-60),
       )
-      setDraft('')
-      setChosen([])
-      setCaret(0)
+      if (!sticker) {
+        setDraft('')
+        setChosen([])
+        setCaret(0)
+      }
+      return true
     } catch (err) {
       if (denied(err)) {
         writes.current++
         setMessages(undefined)
       }
       setWarning(failed(err))
+      return false
     } finally {
       setSending(false)
     }
@@ -274,7 +289,11 @@ function Transcript({
                     {clock.format(date)}
                   </time>
                 </div>
-                <MessageText message={message} />
+                {message.sticker && Object.hasOwn(stickers, message.sticker) ? (
+                  <GameSticker look={message.sticker} />
+                ) : (
+                  <MessageText message={message} />
+                )}
               </div>
             </div>
           )
@@ -321,6 +340,8 @@ function ChatPanel({
   serverOffsetMs,
   docked,
   dockTarget,
+  stickerTarget,
+  stage,
   rematchNotice,
   initialGlobal,
 }: Props) {
@@ -333,6 +354,7 @@ function ChatPanel({
     room ? '/api/rooms/' + room.code + '/chat' : null,
     open && isPrivate,
     user?.id,
+    room?.status === 'playing',
   )
   const channel = isPrivate ? party : lobby
   const { draft, chosen, caret, sending, warning, error } = channel
@@ -596,6 +618,7 @@ function ChatPanel({
                   ))}
                 </div>
               )}
+              {isPrivate && room && <StickerPicker chat channel={party} />}
               {!isPrivate && (
                 <button
                   type="button"
@@ -665,36 +688,53 @@ function ChatPanel({
     )
   }
   return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (next && room) switchChannel(true)
-        toggle(next)
-      }}
-    >
-      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
-      <Dialog.Portal>
-        <Dialog.Overlay className="chat-shade" />
-        <Dialog.Content
-          ref={setPanel}
-          className="chat-panel"
-          onOpenAutoFocus={(e) => {
-            if (field.current && window.matchMedia('(pointer: fine)').matches) {
-              e.preventDefault()
-              field.current.focus()
-            }
-          }}
-          onEscapeKeyDown={(e) => {
-            if (query !== null) {
-              e.preventDefault()
-              setSuggest(false)
-            }
-          }}
-        >
-          {content}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <>
+      {room?.status === 'playing' && user && (
+        <>
+          {stickerTarget && !open && createPortal(<StickerPicker channel={party} />, stickerTarget)}
+          {stage &&
+            createPortal(
+              <StickerFlash
+                messages={party.messages}
+                userId={user.id}
+                open={open}
+                serverOffsetMs={serverOffsetMs}
+              />,
+              stage,
+            )}
+        </>
+      )}
+      <Dialog.Root
+        open={open}
+        onOpenChange={(next) => {
+          if (next && room) switchChannel(true)
+          toggle(next)
+        }}
+      >
+        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+        <Dialog.Portal>
+          <Dialog.Overlay className="chat-shade" />
+          <Dialog.Content
+            ref={setPanel}
+            className="chat-panel"
+            onOpenAutoFocus={(e) => {
+              if (field.current && window.matchMedia('(pointer: fine)').matches) {
+                e.preventDefault()
+                field.current.focus()
+              }
+            }}
+            onEscapeKeyDown={(e) => {
+              if (query !== null) {
+                e.preventDefault()
+                setSuggest(false)
+              }
+            }}
+          >
+            {content}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   )
 }
 
