@@ -7,7 +7,14 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 800,
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: 'three', test: /node_modules\/three\// }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'three', test: /node_modules\/three\// },
+            { name: 'icons', test: /node_modules\/@phosphor-icons\// },
+          ],
+        },
+      },
     },
   },
 })

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { LinkPreview, Player, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
-import { invalidateRematches } from './rooms.ts'
+import { activeTournament, invalidateRematches } from './lobby.ts'
 
 type Account = Player & {
   email: string | null
@@ -43,6 +43,7 @@ async function checkIdle(db: PoolClient, ids: string[]) {
        AND (host_id=ANY($1::uuid[]) OR guest_id=ANY($1::uuid[])) LIMIT 1`,
     [ids],
   )
+  if (await activeTournament(db, ids)) throw new HttpError(409, 'Сначала завершите участие в турнире')
   if (active.rowCount)
     throw new HttpError(409, 'Сначала завершите партию или закройте комнату в обоих профилях')
 }
@@ -88,7 +89,7 @@ async function lockPair(
   const { rows } = await db.query<Account>(
     `SELECT id, name, rating, wins, draws, losses, email, telegram_id, password_hash,
             status, admin, admin_bootstrap_hash
-     FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+     FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE`,
     [ids],
   )
   const email = rows.find((u) => u.id === emailId)
@@ -165,6 +166,13 @@ async function moveHistory(db: PoolClient, from: string, to: string) {
        host_id=CASE WHEN host_id=$1 THEN nullif($2::uuid,guest_id) ELSE host_id END,
        guest_id=CASE WHEN guest_id=$1 THEN nullif($2::uuid,host_id) ELSE guest_id END
      WHERE host_id=$1 OR guest_id=$1`,
+    [from, to],
+  )
+  await db.query('UPDATE tournaments SET owner_id=$2 WHERE owner_id=$1', [from, to])
+  await db.query(
+    `UPDATE tournament_entries e SET user_id=$2 WHERE user_id=$1
+    AND NOT EXISTS (SELECT FROM tournament_entries kept
+      WHERE kept.tournament_code=e.tournament_code AND kept.user_id=$2)`,
     [from, to],
   )
   await db.query('UPDATE chat_messages SET author_id=$2 WHERE author_id=$1', [from, to])

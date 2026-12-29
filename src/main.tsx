@@ -44,6 +44,8 @@ import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
 import { WatchList } from './Watch'
 import { Chat } from './Chat'
+import { initialTournament, useTournament, entrant, currentMatch } from './useTournament'
+import { roundName } from '../shared/bracket'
 
 import { CompactClocks } from './Clocks'
 import { ModePicker } from './Modes'
@@ -52,6 +54,7 @@ import { Looks, looks, Wordmark } from './Looks'
 import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from './telegram'
 import './themes.css'
 import './social.css'
+const Tournaments = lazy(() => import('./Tournaments').then((m) => ({ default: m.Tournaments })))
 
 const TelegramApproval = lazy(() =>
   import('./TelegramLogin').then((m) => ({ default: m.TelegramApproval })),
@@ -88,6 +91,8 @@ function App() {
   const [user, setUser] = useState<User | null>(null)
   const [room, setRoom] = useState<Room | null>(null)
   const [watching, setWatching] = useState(false)
+  const [page, setPage] = useState(initialTournament)
+  const [competing, setCompeting] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const [wide, setWide] = useState(wideScreen.matches)
   const [collapsed, setCollapsed] = useState(false)
@@ -122,7 +127,14 @@ function App() {
   const ai = useLocal()
   const { local } = ai
   const match = room ?? local
-  const docked = wide && !phone && !match && !settings && !big
+  const showTournaments = page !== null && !match && !settings
+  const visibleCode = room?.tournament || page
+  const tournament = useTournament(visibleCode)
+  const other = useTournament(competing && competing !== visibleCode ? competing : null)
+  const active = competing && competing !== visibleCode ? other : tournament
+  const pairing = active.data && currentMatch(active.data, user?.id)
+  const stage = tournament.data?.matches.find((m) => m.room === room?.code)?.stage
+  const docked = wide && !phone && !match && !settings && !big && !showTournaments
   const showDock = docked && !collapsed
   useEffect(() => {
     const resize = () => setWide(wideScreen.matches)
@@ -171,6 +183,13 @@ function App() {
     look('reset')
     close()
   }
+  function tournaments(code: string | null) {
+    if (room?.tournament && !watching) tournament.update()
+    reset()
+    customize(false)
+    setPage(code)
+    window.scrollTo(0, 0)
+  }
   function showError(error: unknown) {
     notify(error instanceof Error ? error.message : 'Не удалось выполнить запрос')
   }
@@ -208,20 +227,23 @@ function App() {
           : big
             ? () => expand(false)
             : !playing && match
-              ? home
-              : null,
+              ? exitResult
+              : showTournaments
+                ? () => tournaments(page ? '' : null)
+                : null,
   )
   const showSmallClocks = (big || !!settings) && live && match && match.mode !== 'classic'
   function home() {
     if (playing || busy) return
     customize(false)
     setOnline(false)
+    setPage(null)
     window.scrollTo(0, 0)
     if (room?.status === 'waiting') {
       leave()
       return
     }
-    exitResult()
+    exitResult(true)
   }
   useEffect(() => {
     if (settings) {
@@ -268,8 +290,11 @@ function App() {
     const url = new URL(location.href)
     if (watchedCode) url.searchParams.set('watch', watchedCode)
     else url.searchParams.delete('watch')
+    const code = room?.tournament || (!match ? page : null)
+    if (code !== null) url.searchParams.set('tournament', code || 'all')
+    else url.searchParams.delete('tournament')
     if (url.href !== location.href) history.replaceState(null, '', url)
-  }, [ready, watchedCode])
+  }, [ready, watchedCode, page, room?.tournament, !!match])
 
   async function watch(code: string) {
     if (busy) return
@@ -296,6 +321,7 @@ function App() {
     }
   }
   function signedOut() {
+    setCompeting(null)
     setWatching(false)
     setChatOpen(false)
     setOffline(false)
@@ -358,9 +384,10 @@ function App() {
       if (telegramUser && (telegramUser !== state.user?.id || !state.user.telegram))
         throw Error('Не удалось сохранить вход. Откройте игру в приложении Telegram.')
       setUser(state.user)
+      setCompeting(state.tournament || null)
       const previousResult =
         state.room?.status === 'finished' &&
-        (pending || inviteCode || watchLink || (local && !local.winner))
+        (pending || inviteCode || watchLink || page !== null || (local && !local.winner))
       if (state.room?.reason === 'timeout' && previousResult) {
         const color =
           state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
@@ -375,10 +402,13 @@ function App() {
         setChatOpen(false)
         setOffset(state.room.serverNow - (sentAt + Date.now()) / 2)
         setRoom(state.room)
+        setPage(state.room.tournament || null)
         setOnline(true)
         ai.end()
         customize(false)
         close()
+      } else if (state.tournament && !watchLink && page === null) {
+        tournaments(state.tournament)
       } else if (afterLogin) {
         close()
         if (pending) await enter(pending, true)
@@ -401,6 +431,48 @@ function App() {
     cleanLaunch()
     void me()
   }, [])
+  useEffect(() => {
+    if (!active.data || !user) return
+    if (entrant(active.data, user.id)) setCompeting(active.data.code)
+    else if (active.data.code === competing) setCompeting(null)
+  }, [active.data, competing, user?.id])
+
+  // A participant can browse the lobby or observe another pair until their next board is ready.
+  const nextBoard = pairing?.room
+  useEffect(() => {
+    if (!nextBoard || busy || !ready || (!watching && room?.code === nextBoard)) return
+    let ended = false,
+      timer: number
+    async function enterMatch() {
+      try {
+        const sentAt = Date.now()
+        const { room: r } = await request<Api['GET /api/rooms/:code']>('/api/rooms/' + nextBoard)
+        if (ended) return
+        setOffset(r.serverNow - (sentAt + Date.now()) / 2)
+        reset()
+        setRoom(r)
+        setPage(r.tournament || null)
+        setOnline(true)
+        customize(false)
+        window.scrollTo(0, 0)
+        notify('')
+      } catch (error) {
+        if (ended) return
+        if (error instanceof ApiError && [401, 403].includes(error.status)) {
+          signedOut()
+          showError(error)
+          return
+        }
+        setOffline(true)
+        timer = window.setTimeout(enterMatch, 1500)
+      }
+    }
+    void enterMatch()
+    return () => {
+      ended = true
+      clearTimeout(timer)
+    }
+  }, [nextBoard, ready, busy, watching, room?.code, user?.id])
   useEffect(() => {
     if (!room || busy || room.status === 'cancelled') return
     if (!watching && room.status === 'finished' && room.canRematch === false) return
@@ -494,7 +566,7 @@ function App() {
         : { action, round: room.round, offerId: room.rematch?.id }
     void onlineAction('/api/rooms/' + room.code + '/rematch', body, after)
   }
-  function exitResult() {
+  function exitResult(toHome = false) {
     if (busy) return
     if (!watching && room?.status === 'finished' && room.rematch) {
       // Don't abandon a live game if acceptance raced with the exit button.
@@ -502,7 +574,8 @@ function App() {
       rematch(action, 'exit')
       return
     }
-    reset()
+    if (room?.tournament) tournaments(toHome ? null : room.tournament)
+    else reset()
   }
   function leave() {
     if (watching) return reset()
@@ -615,156 +688,191 @@ function App() {
           </button>
         </div>
       </header>
-      <main className={match && !settings ? 'in-game' : showDock ? 'with-chat' : ''}>
-        <aside>
-          {settings === 'looks' ? (
-            <Looks
-              skin={skin}
-              change={(v) => {
-                setSkin(v)
-                setTheme(looks[v].bg)
-              }}
-              edit={() => customize('edit')}
-              close={() => customize(false)}
-            />
-          ) : settings === 'edit' ? (
-            <Customize
-              skin={skin}
-              chooseSkin={() => customize('looks')}
-              model={model}
-              change={changeModel}
-              theme={theme}
-              setTheme={setTheme}
-              custom={photo}
-              upload={upload}
-              close={() => customize(false)}
-            />
-          ) : room?.status === 'waiting' ? (
-            <Waiting room={room} busy={busy} leave={leave} />
-          ) : match ? (
-            <Match
-              watching={watching}
-              notify={notify}
-              serverOffsetMs={serverOffsetMs}
-              room={room}
-              local={local}
-              myColor={myColor}
-              next={next}
-              moves={moves}
-              busy={busy}
-              quit={() => open('quit')}
-              reset={exitResult}
-              rematch={rematch}
-              replay={() => {
-                ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
-                look('reset')
-              }}
-            />
-          ) : (
-            <Setup
-              timeControl={timeControl}
-              chooseMode={() => open('modes')}
-              {...{
-                online,
-                setOnline,
-                level,
-                setLevel,
-                choice,
-                setChoice,
-                privateRoom,
-                setPrivate,
-                start,
-              }}
-              openRooms={() => open('rooms')}
-              openWatch={() => open('watch')}
-              busy={busy || !ready}
-            />
-          )}
-        </aside>
-        <div className="table">
-          <div className="stage">
-            <Board3D
-              skin={skin}
-              mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
-              board={board}
-              color={myColor}
-              model={model}
-              view={view}
-              line={match?.line ?? []}
-              lastCell={room?.lastCell ?? local?.moves.at(-1)}
-              onPlay={canPlay ? play : undefined}
-            />
-          </div>
-          <div className="tools">
-            {showSmallClocks && match ? (
-              <CompactClocks
+      {showTournaments ? (
+        <Suspense
+          fallback={
+            <main>
+              <section className="panel">Открываем турниры…</section>
+            </main>
+          }
+        >
+          <Tournaments
+            code={page}
+            user={user}
+            active={competing}
+            busy={busy || !ready}
+            data={tournament.data}
+            error={tournament.error}
+            navigate={tournaments}
+            update={tournament.update}
+            watch={watch}
+            login={() => open('auth')}
+            notify={notify}
+          />
+        </Suspense>
+      ) : (
+        <main className={match && !settings ? 'in-game' : showDock ? 'with-chat' : ''}>
+          <aside>
+            {settings === 'looks' ? (
+              <Looks
+                skin={skin}
+                change={(v) => {
+                  setSkin(v)
+                  setTheme(looks[v].bg)
+                }}
+                edit={() => customize('edit')}
+                close={() => customize(false)}
+              />
+            ) : settings === 'edit' ? (
+              <Customize
+                skin={skin}
+                chooseSkin={() => customize('looks')}
+                model={model}
+                change={changeModel}
+                theme={theme}
+                setTheme={setTheme}
+                custom={photo}
+                upload={upload}
+                close={() => customize(false)}
+              />
+            ) : room?.status === 'waiting' ? (
+              <Waiting room={room} busy={busy} leave={leave} />
+            ) : match ? (
+              <Match
                 watching={watching}
-                match={match}
+                notify={notify}
+                serverOffsetMs={serverOffsetMs}
+                room={room}
+                local={local}
                 myColor={myColor}
                 next={next}
-                serverOffsetMs={serverOffsetMs}
+                moves={moves}
+                busy={busy}
+                quit={() => open('quit')}
+                reset={() => exitResult()}
+                stage={
+                  stage && tournament.data
+                    ? roundName(Math.ceil(Math.log2(tournament.data.size)), stage)
+                    : undefined
+                }
+                rematch={rematch}
+                replay={() => {
+                  ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
+                  look('reset')
+                }}
               />
             ) : (
-              <span className="drag">
-                {big && match ? (
-                  match.winner || room?.status === 'cancelled' ? (
-                    'Партия завершена'
-                  ) : room?.status === 'waiting' ? (
-                    'Ждём соперника'
-                  ) : watching ? (
-                    next === 'white' ? (
-                      'Ход белых'
+              <Setup
+                timeControl={timeControl}
+                chooseMode={() => open('modes')}
+                {...{
+                  online,
+                  setOnline,
+                  level,
+                  setLevel,
+                  choice,
+                  setChoice,
+                  privateRoom,
+                  setPrivate,
+                  start,
+                }}
+                openRooms={() => open('rooms')}
+                openWatch={() => open('watch')}
+                tournaments={() => tournaments(competing || '')}
+                competing={!!competing}
+                busy={busy || !ready}
+              />
+            )}
+          </aside>
+          <div className="table">
+            <div className="stage">
+              <Board3D
+                skin={skin}
+                mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
+                board={board}
+                color={myColor}
+                model={model}
+                view={view}
+                line={match?.line ?? []}
+                lastCell={room?.lastCell ?? local?.moves.at(-1)}
+                onPlay={canPlay ? play : undefined}
+              />
+            </div>
+            <div className="tools">
+              {showSmallClocks && match ? (
+                <CompactClocks
+                  watching={watching}
+                  match={match}
+                  myColor={myColor}
+                  next={next}
+                  serverOffsetMs={serverOffsetMs}
+                />
+              ) : (
+                <span className="drag">
+                  {big && match ? (
+                    match.winner || room?.status === 'cancelled' ? (
+                      'Партия завершена'
+                    ) : room?.status === 'waiting' ? (
+                      'Ждём соперника'
+                    ) : watching ? (
+                      next === 'white' ? (
+                        'Ход белых'
+                      ) : (
+                        'Ход чёрных'
+                      )
+                    ) : next === myColor ? (
+                      'Ваш ход'
                     ) : (
-                      'Ход чёрных'
+                      'Ход соперника'
                     )
-                  ) : next === myColor ? (
-                    'Ваш ход'
                   ) : (
-                    'Ход соперника'
-                  )
-                ) : (
-                  <>
-                    <HandSwipeRightIcon weight="bold" />
-                    Вращайте поле
-                  </>
-                )}
-              </span>
-            )}
-            {!big && !live && (
-              <button
-                className="theme-toggle"
-                aria-label="Темы"
-                title="Темы"
-                aria-pressed={settings === 'looks'}
-                onClick={() => customize(settings === 'looks' ? false : 'looks')}
-              >
-                <PaletteIcon weight="fill" />
-                <span>Темы</span>
-              </button>
-            )}
-            <div>
-              <button
-                aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
-                title={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
-                onClick={() => look(view.type === 'top' ? 'reset' : 'top')}
-              >
-                {view.type === 'top' ? <CubeIcon weight="bold" /> : <GridNineIcon weight="fill" />}
-              </button>
-              <button aria-label="Сбросить ракурс" title="Сбросить ракурс" onClick={() => look('reset')}>
-                <ArrowCounterClockwiseIcon weight="bold" />
-              </button>
-              <button
-                aria-label={big ? 'Свернуть' : 'Развернуть поле'}
-                title={big ? 'Свернуть' : 'Развернуть поле'}
-                onClick={() => expand(!big)}
-              >
-                {big ? <ArrowsInIcon weight="bold" /> : <ArrowsOutIcon weight="bold" />}
-              </button>
+                    <>
+                      <HandSwipeRightIcon weight="bold" />
+                      Вращайте поле
+                    </>
+                  )}
+                </span>
+              )}
+              {!big && !live && (
+                <button
+                  className="theme-toggle"
+                  aria-label="Темы"
+                  title="Темы"
+                  aria-pressed={settings === 'looks'}
+                  onClick={() => customize(settings === 'looks' ? false : 'looks')}
+                >
+                  <PaletteIcon weight="fill" />
+                  <span>Темы</span>
+                </button>
+              )}
+              <div>
+                <button
+                  aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
+                  title={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
+                  onClick={() => look(view.type === 'top' ? 'reset' : 'top')}
+                >
+                  {view.type === 'top' ? <CubeIcon weight="bold" /> : <GridNineIcon weight="fill" />}
+                </button>
+                <button
+                  aria-label="Сбросить ракурс"
+                  title="Сбросить ракурс"
+                  onClick={() => look('reset')}
+                >
+                  <ArrowCounterClockwiseIcon weight="bold" />
+                </button>
+                <button
+                  aria-label={big ? 'Свернуть' : 'Развернуть поле'}
+                  title={big ? 'Свернуть' : 'Развернуть поле'}
+                  onClick={() => expand(!big)}
+                >
+                  {big ? <ArrowsInIcon weight="bold" /> : <ArrowsOutIcon weight="bold" />}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-        {showDock && <div className="home-chat-slot" ref={setDockTarget} />}
-      </main>
+          {showDock && <div className="home-chat-slot" ref={setDockTarget} />}
+        </main>
+      )}
       {modal && (
         <Dialog.Root
           open

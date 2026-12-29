@@ -203,3 +203,34 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT lower(translate($1, 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ', 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'))
 $$;
 CREATE INDEX IF NOT EXISTS users_chat_name ON users(chat_name_key(name)) WHERE status='active';
+
+-- A bracket is a bounded tree (15 pairings at most). Only entry ids and
+-- room codes are stored in it, never profile data. All advancement and room
+-- creation for one tournament happens under its row lock in one transaction.
+CREATE TABLE IF NOT EXISTS tournaments (
+  code text PRIMARY KEY,
+  owner_id uuid REFERENCES users ON DELETE SET NULL,
+  name text NOT NULL CHECK (char_length(name) BETWEEN 2 AND 48),
+  size smallint NOT NULL CHECK (size BETWEEN 3 AND 16),
+  mode text NOT NULL CHECK (mode IN ('blitz', 'timed')),
+  seconds integer NOT NULL CHECK (seconds > 0),
+  status text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','playing','finished','cancelled')),
+  matches jsonb NOT NULL DEFAULT '[]',
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS tournaments_owner ON tournaments(owner_id);
+CREATE INDEX IF NOT EXISTS tournaments_status ON tournaments(status, created_at DESC);
+
+-- An entry survives account deletion so even old brackets can be displayed.
+CREATE TABLE IF NOT EXISTS tournament_entries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tournament_code text NOT NULL REFERENCES tournaments ON DELETE CASCADE,
+  user_id uuid REFERENCES users ON DELETE SET NULL,
+  eliminated boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (tournament_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS tournament_entries_user ON tournament_entries(user_id);
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS tournament_code text REFERENCES tournaments;
+CREATE INDEX IF NOT EXISTS rooms_tournament ON rooms(tournament_code) WHERE tournament_code IS NOT NULL;

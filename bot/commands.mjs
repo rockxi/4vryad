@@ -46,14 +46,31 @@ export function reply(message, appURL) {
   const arg = command[3] ?? ''
   const room =
     (name === 'start' || name === 'play') && /^[a-z0-9]{6}$/i.test(arg) ? arg.toUpperCase() : ''
+  const tournament =
+    (name === 'start' || name === 'play') && /^cup_[a-z0-9]{6}$/i.test(arg)
+      ? arg.slice(4).toUpperCase()
+      : ''
   const url = new URL(appURL)
   if (room) {
     url.searchParams.set('room', room)
     text = 'Приглашение в комнату ' + room + '. Откройте игру и подтвердите вход в партию.'
   }
+  if (tournament) {
+    url.searchParams.set('tournament', tournament)
+    text =
+      'Приглашение в турнир ' +
+      tournament +
+      '. Присоединяйтесь до жеребьёвки или смотрите партии в сетке.'
+  }
   const button = personal
-    ? { text: room ? 'Войти в комнату' : 'Открыть игру', web_app: { url: url.href } }
-    : { text: 'Перейти в бот', url: 'https://t.me/' + bot + '?start=' + (room || 'play') }
+    ? {
+        text: tournament ? 'Открыть турнир' : room ? 'Войти в комнату' : 'Открыть игру',
+        web_app: { url: url.href },
+      }
+    : {
+        text: 'Перейти в бот',
+        url: 'https://t.me/' + bot + '?start=' + (tournament ? 'cup_' + tournament : room || 'play'),
+      }
   const result = {
     method: 'sendMessage',
     chat_id: chat.id,

@@ -35,6 +35,15 @@ test('личные сообщения, команды и приглашения'
   assert.equal(button(reply({ ...user, text: '/start AABBCC&x=1' }, appURL)).web_app.url, appURL)
 })
 
+test('приглашение в турнир открывает сетку внутри Mini App', () => {
+  const text = '/start cup_aB12cD'
+  const direct = button(reply({ ...user, text }, appURL))
+  assert.equal(direct.web_app.url, appURL + '&tournament=AB12CD')
+  assert.equal(direct.text, 'Открыть турнир')
+  assert.equal(button(reply({ ...group, text }, appURL)).url, 'https://t.me/vryad4_bot?start=cup_AB12CD')
+  assert.equal(button(reply({ ...user, text: text + '&a=1' }, appURL)).web_app.url, appURL)
+})
+
 test('отвечает только пользователям и адресованным боту командам', () => {
   const body = reply(
     { ...group, text: '/start@vryad4_bot abc123', is_topic_message: true, message_thread_id: 14 },

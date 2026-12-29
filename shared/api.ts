@@ -48,9 +48,41 @@ export interface LiveRoom extends LobbyRoom {
   moves: number
 }
 
+export type TournamentStatus = 'waiting' | 'playing' | 'finished' | 'cancelled'
+export interface TournamentSummary extends TimeControl {
+  code: string
+  name: string
+  size: number
+  count: number
+  status: TournamentStatus
+  createdAt: string
+  ownerId: string | null
+  champion: string | null // display name
+}
+export interface TournamentMatch {
+  stage: number // 1 = opening round
+  slot: number // zero-based within stage
+  a: string | null // entry IDs, ordered from top to bottom
+  b: string | null
+  winner: string | null // entry ID
+  room: string | null // current or last game code
+  status: 'pending' | 'playing' | 'finished' | 'bye'
+}
+export interface Tournament extends TournamentSummary {
+  entries: {
+    id: string // stable entry id, even after moderation
+    userId: string | null
+    name: string
+    rating: number
+    out: boolean
+  }[]
+  matches: TournamentMatch[]
+}
+
 export type RematchAction = 'offer' | 'accept' | 'decline' | 'cancel'
 
 export interface Room extends LobbyRoom {
+  tournament?: string | null // tournament code
   round: number // starts at 1, send back with every move, leave and rematch action
   canRematch?: boolean // participants only
   rematch?: { id: string; by: string; expiresAt: number } | null // user id, Unix ms
@@ -74,7 +106,13 @@ export type ApiError = { error: string } // Russian, all non-2xx
 // Name 2–24 characters, password 8–128 characters. Email max 254 characters.
 export interface Api {
   'GET /api/health': { ok: true }
-  'GET /api/me': { user: User | null; room: Room | null } // active room, unseen timeout or pending rematch
+  'GET /api/me': { user: User | null; room: Room | null; tournament?: string | null }
+  'GET /api/tournaments': { tournaments: TournamentSummary[] }
+  'GET /api/tournaments/:code': { tournament: Tournament }
+  'POST /api/tournaments': { tournament: Tournament } // {name, size, mode, seconds}
+  'POST /api/tournaments/:code/join': { tournament: Tournament }
+  'POST /api/tournaments/:code/leave': { tournament: Tournament }
+  'POST /api/tournaments/:code/cancel': { tournament: Tournament }
   'POST /api/register': { user: User } // { name, email, password }
   'POST /api/login': { user: User } // { email, password }
   'POST /api/auth/telegram': { user: User } // { initData: string }

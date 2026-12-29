@@ -11,7 +11,7 @@ import { createApp } from '../server/app.ts'
 import { purgeChat } from '../server/chat.ts'
 import { expireRooms } from '../server/rooms.ts'
 import { migrate } from '../server/db.ts'
-import type { Player, Room } from '../shared/api.ts'
+import type { Player, Room, Tournament, TournamentSummary } from '../shared/api.ts'
 import { findMentions, type ChatMessage, type ChatPlayer } from '../shared/chat.ts'
 
 const enabled =
@@ -286,18 +286,18 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     assert.equal(players[0].email, undefined)
   })
 
+  const drawSequence = [
+    7, 5, 4, 16, 9, 21, 24, 16, 5, 7, 9, 15, 14, 17, 13, 14, 7, 1, 20, 9, 2, 13, 12, 14, 6, 16, 20, 11,
+    15, 6, 12, 22, 10, 4, 12, 10, 4, 1, 13, 4, 6, 2, 4, 2, 5, 0, 3, 1, 20, 8, 6, 20, 7, 2, 13, 21, 14,
+    20, 2, 24, 15, 17, 16, 10,
+  ]
   await t.test(
     'all 64 chips placed without a win gives a draw with Elo for unequal ratings',
     async () => {
       const { room } = await alice('/rooms', open)
       const route = '/rooms/' + room.code
       await bob(route + '/join', {})
-      const sequence = [
-        7, 5, 4, 16, 9, 21, 24, 16, 5, 7, 9, 15, 14, 17, 13, 14, 7, 1, 20, 9, 2, 13, 12, 14, 6, 16, 20,
-        11, 15, 6, 12, 22, 10, 4, 12, 10, 4, 1, 13, 4, 6, 2, 4, 2, 5, 0, 3, 1, 20, 8, 6, 20, 7, 2, 13,
-        21, 14, 20, 2, 24, 15, 17, 16, 10,
-      ]
-      for (const [moves, cell] of sequence.entries()) {
+      for (const [moves, cell] of drawSequence.entries()) {
         await (moves % 2 ? bob : alice)(route + '/move', { cell, moves })
       }
       const ended: Room = (await alice(route)).room
@@ -334,7 +334,9 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       ADD CONSTRAINT rooms_reason_check CHECK(reason IN ('line','draw','resign','cancel','moderation')),
       DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock,
       DROP COLUMN round, DROP COLUMN rematch_open, DROP COLUMN rematch_id,
-      DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at;
+      DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at,
+      DROP COLUMN tournament_code;
+      DROP TABLE tournament_entries, tournaments;
       ALTER TABLE unseen_timeout DROP COLUMN round;
       DROP TABLE room_rounds`)
     await migrate(pool)
@@ -1271,6 +1273,329 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     samePosition((await guest(path)).room, { ...ended, canRematch: false })
   })
 
+  const cups = '/tournaments'
+  const settings = { name: 'Кубок друзей', size: 4, mode: 'blitz', seconds: 180 }
+  const cupServer = await startTelegramServer()
+  const clients = new Map<string, ReturnType<typeof browser>>()
+  let cupIdentity = 7_000_000_000
+  async function entrants(n: number) {
+    return Promise.all(
+      Array.from({ length: n }, async () => {
+        const request = browser(cupServer)
+        const id = cupIdentity++
+        const { user } = await request(telegramPath, telegramLaunch({ id, first_name: 'Игрок ' + id }))
+        clients.set(user.id, request)
+        return request
+      }),
+    )
+  }
+  const readCup = async (path: string): Promise<Tournament> => (await anon(path)).tournament
+  const listedCup = async (code: string) =>
+    (await anon(cups)).tournaments.find((cup: TournamentSummary) => cup.code === code)
+  const watch = async (code: string): Promise<Room> => (await anon('/rooms/' + code + '/watch')).room
+
+  async function startCup(roster: ReturnType<typeof browser>[]) {
+    const [owner, ...others] = roster
+    const size = roster.length
+    const { tournament } = await owner(cups, { ...settings, size, mode: 'timed', seconds: 15 })
+    const path = cups + '/' + tournament.code
+    await Promise.all(others.map((request) => request(path + '/join', {})))
+    const cup = await readCup(path)
+    assert.equal(cup.status, 'playing')
+    assert.equal(cup.count, size)
+    function player(entryId: string | null) {
+      const userId = cup.entries.find((entry) => entry.id === entryId)?.userId
+      assert.ok(userId)
+      return clients.get(userId)!
+    }
+    return { cup, path, player }
+  }
+
+  await t.test(
+    'tournament registration validates settings, entry permissions and availability',
+    async () => {
+      const [owner, guest, rival] = await entrants(3)
+      await anon(cups, settings, 401)
+      await anon(cups + '/bad', undefined, 400)
+      await anon(cups + '/ABC123', undefined, 404)
+      for (const invalid of [
+        { name: ' ' },
+        { name: '🏆' },
+        { name: 'Кубок\u0000' },
+        { name: 'я'.repeat(49) },
+        { name: 9 },
+        { size: 2 },
+        { size: 17 },
+        { size: 3.5 },
+        { size: '4' },
+        { mode: 'classic', seconds: 0 },
+        { seconds: 12 },
+      ])
+        await owner(cups, { ...settings, ...invalid }, 400)
+      const cup: Tournament = (await owner(cups, { ...settings, name: '  Кубок друзей  ' })).tournament
+      const path = cups + '/' + cup.code
+      assert.match(cup.code, /^[A-Z0-9]{6}$/)
+      assert.equal(cup.status, 'waiting')
+      assert.equal(cup.name, settings.name)
+      assert.equal(cup.ownerId, (await owner('/me')).user.id)
+      assert.equal(cup.entries.length, 1)
+      assert.equal(cup.entries[0].userId, cup.ownerId)
+      assert.equal(cup.matches.length, 0)
+      assert.deepEqual(await readCup(path.toLowerCase()), cup)
+      assert.equal((await listedCup(cup.code)).count, 1)
+      assert.doesNotMatch(JSON.stringify(cup), /email|telegram|admin|sessions/i)
+      for (const action of ['join', 'cancel', 'leave']) await anon(path + '/' + action, {}, 401)
+      await owner(path + '/join', {}, 409)
+      await owner(cups, settings, 409)
+      await owner('/rooms', open, 409)
+      const lobby = (await rival('/rooms', hidden)).room
+      await rival(path + '/join', {}, 409)
+      await owner('/rooms/' + lobby.code + '/join', {}, 409)
+      await rival('/rooms/' + lobby.code + '/leave', {})
+      await guest(path + '/join', {})
+      assert.equal((await guest('/me')).tournament, cup.code)
+      await guest(path + '/cancel', {}, 403)
+      await guest(path + '/leave', {})
+      assert.equal((await readCup(path)).count, 1)
+      assert.ok(!(await guest('/me')).tournament)
+      await guest(path + '/join', {})
+      await owner(path + '/cancel', {})
+      assert.equal((await readCup(path)).status, 'cancelled')
+      assert.ok(!(await guest('/me')).tournament)
+      assert.equal(await listedCup(cup.code), undefined)
+      await rival(path + '/join', {}, 409)
+    },
+  )
+
+  await t.test('sign-up expiry frees all players and prevents late joins', async () => {
+    const [owner, guest, late] = await entrants(3)
+    const { tournament } = await owner(cups, settings)
+    const path = cups + '/' + tournament.code
+    await guest(path + '/join', {})
+    await pool.query("UPDATE tournaments SET created_at=now()-interval '61 minutes' WHERE code=$1", [
+      tournament.code,
+    ])
+    await expireRooms(pool)
+    assert.equal((await readCup(path)).status, 'cancelled')
+    assert.equal(await listedCup(tournament.code), undefined)
+    await late(path + '/join', {}, 409)
+    assert.ok(!(await owner('/me')).tournament)
+    assert.ok(!(await guest('/me')).tournament)
+    const { room } = await guest('/rooms', open)
+    await guest('/rooms/' + room.code + '/leave', {})
+  })
+
+  await t.test('joining from two tabs reserves one seat and invalidates old rematches', async () => {
+    const [left, right, player, previous] = await entrants(4)
+    const { room } = await player('/rooms', open)
+    const route = '/rooms/' + room.code
+    await previous(route + '/join', {})
+    await previous(route + '/leave', {})
+    const { id: offerId } = (await previous(route + '/rematch', offer)).room.rematch
+    const paths = await Promise.all(
+      [left, right].map(async (owner) => cups + '/' + (await owner(cups, settings)).tournament.code),
+    )
+    const joined = await Promise.all(paths.map((p) => player(p + '/join', {}, [200, 409])))
+    assert.equal(joined.filter((r) => r.error).length, 1)
+    assert.equal((await player('/me')).tournament, joined.find((r) => r.tournament).tournament.code)
+    await player(route + '/rematch', { action: 'accept', offerId, round: 1 }, 409)
+    await left(paths[0] + '/cancel', {})
+    await right(paths[1] + '/cancel', {})
+    await previous(route + '/rematch', offer, 409)
+  })
+
+  await t.test(
+    'only one player can claim the last place, a draw starts a new game with colours reversed',
+    async () => {
+      const [owner, second, ...last] = await entrants(4)
+      const { tournament } = await owner(cups, { ...settings, size: 3 })
+      const path = cups + '/' + tournament.code
+      await second(path + '/join', {})
+      const results = await Promise.all(last.map((join) => join(path + '/join', {}, [200, 409])))
+      assert.equal(results.filter((r) => r.error).length, 1)
+      const cup = await readCup(path)
+      assert.equal(cup.count, 3)
+      assert.equal(cup.matches.length, 3)
+      const bye = cup.matches.find((m) => m.status === 'bye')!
+      assert.ok(bye.winner && !bye.room)
+      const code = cup.matches.find((m) => m.status === 'playing')!.room!
+      const game = await watch(code)
+      assert.equal(game.tournament, cup.code)
+      assert.equal(game.mode, 'blitz')
+      assert.equal(game.seconds, settings.seconds)
+      const players = [clients.get(game.host.id)!, clients.get(game.guest!.id)!]
+      if (game.hostColor === 'black') players.reverse()
+      for (const [moves, cell] of drawSequence.entries()) {
+        await players[moves % 2]('/rooms/' + code + '/move', { moves, cell })
+      }
+      assert.equal((await watch(code)).winner, 'draw')
+      const replay = (await readCup(path)).matches.find((m) => m.status === 'playing')!.room!
+      assert.notEqual(replay, code)
+      const next = await watch(replay)
+      assert.equal(next.moves, 0)
+      assert.equal(
+        (next.hostColor === 'black' ? next.host : next.guest)?.id,
+        (await players[0]('/me')).user.id,
+      )
+      assert.equal((await players[1]('/me')).room.code, replay)
+      await players[0]('/rooms/' + replay + '/leave', {})
+      const final = (await readCup(path)).matches.find((m) => m.stage === 2)!
+      assert.ok([final.a, final.b].includes(bye.winner))
+      await players[1]('/rooms/' + final.room + '/leave', {})
+      assert.equal((await readCup(path)).matches.find((m) => m.stage === 2)?.winner, bye.winner)
+    },
+  )
+
+  await t.test(
+    'semifinalists can watch the other game, timed wins advance to a single rated final',
+    async () => {
+      const { cup, path, player } = await startCup(await entrants(4))
+      const [left, right] = cup.matches.filter((m) => m.status === 'playing')
+      const winner = player(left.a),
+        loser = player(left.b)
+      const leftRoute = '/rooms/' + left.room
+      const rightRoute = '/rooms/' + right.room
+      const game = await watch(right.room!)
+      assert.ok(game.clock.startedAt! - game.serverNow > 10_000)
+      assert.equal(game.mode, 'timed')
+      assert.equal(game.seconds, 15)
+      assert.equal((await winner('/me')).room.code, left.room)
+      await winner(path + '/leave', {}, 409)
+      const attempts = await Promise.all([1, 2].map(() => loser(leftRoute + '/leave', {}, [200, 409])))
+      assert.equal(attempts.filter((r) => r.error).length, 1)
+      assert.equal(attempts.find((r) => r.room).room.canRematch, false)
+      await winner(leftRoute + '/rematch', offer, 409)
+      assert.equal((await readCup(path)).entries.find((entry) => entry.id === left.b)?.out, true)
+      assert.ok(!(await loser('/me')).tournament)
+      const pending = await winner('/me')
+      assert.equal(pending.room, null)
+      assert.equal(pending.tournament, cup.code)
+      assert.equal(pending.user.rating, 1216)
+      await winner('/rooms', open, 409)
+      for (const spectator of [winner, loser]) {
+        samePosition((await spectator(rightRoute + '/watch')).room, game)
+        await spectator(rightRoute + '/chat', undefined, 403)
+        await spectator(rightRoute + '/move', { cell: 4, moves: 0 }, 403)
+      }
+      await elapse(right.room!, 31_000)
+      await expireRooms(pool)
+      assert.equal((await watch(right.room!)).reason, 'timeout')
+      const other = clients.get((game.hostColor === 'black' ? game.host : game.guest!).id)!
+      const final = (await readCup(path)).matches.find((m) => m.stage === 2)!
+      assert.equal(final.status, 'playing')
+      assert.equal((await other('/me')).room.code, final.room)
+      assert.equal((await winner('/me')).room.code, final.room)
+      const finalGame = await watch(final.room!)
+      const white = clients.get(
+        (finalGame.hostColor === 'white' ? finalGame.host : finalGame.guest!).id,
+      )!
+      const black = white === winner ? other : winner
+      for (const [moves, cell] of [0, 24, 1, 24, 2, 24, 3].entries()) {
+        await (moves % 2 ? black : white)('/rooms/' + final.room + '/move', { moves, cell })
+      }
+      const ended = await readCup(path)
+      const champion = await white('/me')
+      assert.equal(ended.status, 'finished')
+      assert.equal(ended.champion, champion.user.name)
+      assert.equal((await listedCup(cup.code)).champion, ended.champion)
+      assert.equal(champion.user.wins, 2)
+      assert.equal(champion.user.rating, 1232)
+      assert.ok(!champion.tournament)
+      assert.equal(ended.entries.filter((entry) => entry.out).length, 3)
+      assert.equal(
+        ended.entries.reduce((sum, entry) => sum + entry.rating, 0),
+        4800,
+      )
+    },
+  )
+
+  await t.test(
+    'withdrawing between rounds advances the next opponent without a fictitious game',
+    async () => {
+      const { cup, path, player } = await startCup(await entrants(4))
+      const [first, second] = cup.matches.filter((m) => m.status === 'playing')
+      await player(first.b)('/rooms/' + first.room + '/leave', {})
+      const departed = player(first.a)
+      await departed(path + '/leave', {})
+      assert.ok(!(await departed('/me')).tournament)
+      await player(second.b)('/rooms/' + second.room + '/leave', {})
+      const ended = await readCup(path)
+      assert.equal(ended.status, 'finished')
+      const final = ended.matches.find((m) => m.stage === 2)!
+      assert.equal(final.status, 'bye')
+      assert.equal(final.room, null)
+      assert.equal(final.winner, second.a)
+      assert.equal((await player(second.a)('/me')).user.wins, 1)
+    },
+  )
+
+  await t.test(
+    'moderation gives a walkover without Elo and removing a waiting organizer releases entrants',
+    async () => {
+      const { cup, path, player } = await startCup(await entrants(3))
+      const game = cup.matches.find((m) => m.status === 'playing')!
+      const blocked = (await player(game.b)('/me')).user.id
+      await root('/admin/users/' + blocked, { status: 'blocked' }, 200, 'PATCH')
+      const bracket = await readCup(path)
+      const win = bracket.matches.find((m) => m.stage === 1 && m.slot === game.slot)!
+      assert.equal(win.status, 'bye')
+      assert.equal(win.winner, game.a)
+      const finalist = await player(game.a)('/me')
+      assert.equal(finalist.user.rating, 1200)
+      assert.equal(finalist.room.code, bracket.matches.find((m) => m.stage === 2)?.room)
+      await player(game.a)('/rooms/' + finalist.room.code + '/leave', {})
+
+      const [owner, guest] = await entrants(2)
+      const { tournament } = await owner(cups, settings)
+      const lobby = cups + '/' + tournament.code
+      await guest(lobby + '/join', {})
+      await root('/admin/users/' + tournament.ownerId, undefined, 200, 'DELETE')
+      assert.equal((await readCup(lobby)).status, 'cancelled')
+      assert.ok(!(await guest('/me')).tournament)
+    },
+  )
+
+  await t.test(
+    'simultaneous finishes advance each slot once for every bracket size from 3 to 16',
+    async () => {
+      const roster = await entrants(16)
+      for (let size = 3; size <= roster.length; size++) {
+        const { cup, path, player } = await startCup(roster.slice(0, size))
+        const capacity = 2 ** Math.ceil(Math.log2(size))
+        assert.equal(cup.matches.length, capacity - 1)
+        assert.equal(cup.matches.filter((m) => m.status === 'bye').length, capacity - size)
+        const rooms = new Set<string>()
+        let bracket = cup
+        // Byes can start a game in a later round before every earlier one has finished.
+        for (let step = 0; step < Math.log2(capacity); step++) {
+          const live = bracket.matches.filter((m) => m.status === 'playing')
+          assert.ok(live.length)
+          assert.equal(new Set(live.flatMap((m) => [m.a, m.b])).size, live.length * 2)
+          await Promise.all(
+            live.map((m) => {
+              rooms.add(m.room!)
+              return player(m.b)('/rooms/' + m.room + '/leave', {})
+            }),
+          )
+          bracket = await readCup(path)
+          for (const game of live) {
+            assert.equal(bracket.matches.find((m) => m.room === game.room)?.winner, game.a)
+          }
+        }
+        assert.equal(bracket.status, 'finished')
+        for (const match of bracket.matches.filter((m) => m.stage > 1)) {
+          const prev = bracket.matches.filter((m) => m.stage === match.stage - 1)
+          assert.equal(match.a, prev[2 * match.slot].winner)
+          assert.equal(match.b, prev[2 * match.slot + 1].winner)
+        }
+        assert.equal(rooms.size, size - 1)
+        const stored = await pool.query('SELECT code FROM rooms WHERE tournament_code=$1', [cup.code])
+        assert.equal(stored.rowCount, size - 1)
+        assert.equal(bracket.entries.filter((entry) => !entry.out).length, 1)
+      }
+    },
+  )
+
   async function linkPair(n: number) {
     const mail = browser(telegramUrl)
     const mini = browser(telegramUrl)
@@ -1388,6 +1713,10 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     const { mail, mini, credentials, proof, email } = await linkPair(3)
     const body = { ...proof, ...credentials }
     const { token } = await mini('/link/preview', body)
+    const { tournament } = await mail(cups, settings)
+    await mini('/link/confirm', { token, keep: 'email' }, 409)
+    await mini('/link/preview', body, 409)
+    await mail(cups + '/' + tournament.code + '/cancel', {})
     const { room } = await mail('/rooms', open)
     const path = '/rooms/' + room.code
     await mini('/link/confirm', { token, keep: 'email' }, 409)

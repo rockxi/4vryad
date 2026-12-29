@@ -1,26 +1,20 @@
-import { randomInt } from 'node:crypto'
-import type { Express, Response } from 'express'
+import type { Express } from 'express'
 import type { Pool, PoolClient } from 'pg'
 import { emptyBoard, play, turn } from '../shared/game.ts'
 import { afterMove, control, initialClock, remaining, type TimeControl } from '../shared/clock.ts'
 import type { Color } from '../shared/game.ts'
 import type { Room, User } from '../shared/api.ts'
 import { HttpError, transaction } from './db.ts'
+import { activeTournament, lockPlayers, checkSession, ensureFree, userId, newCode } from './lobby.ts'
+import { completePairing, expireTournaments } from './tournaments.ts'
 
 type DB = Pool | PoolClient
-const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 function roomCode(code: string) {
   const normalized = code.trim().toUpperCase()
   if (!/^[A-Z0-9]{6}$/.test(normalized))
     throw new HttpError(400, 'Код комнаты должен содержать 6 символов')
   return normalized
-}
-
-function userId(res: Response): string {
-  const user: User | null = res.locals.user
-  if (!user) throw new HttpError(401, 'Войдите в аккаунт')
-  return user.id
 }
 
 function opposite(color: Color) {
@@ -37,7 +31,7 @@ const lobbyColumns = `r.code, r.mode, r.seconds, r.host_color as "hostColor", r.
 // the same player locks, so polling never has to search for competing games.
 const canRematch = `r.status='finished' AND r.rematch_open AND h.status='active' AND g.status='active'`
 const pendingRematch = `${canRematch} AND r.rematch_expires_at > clock_timestamp()`
-const roomQuery = `SELECT ${lobbyColumns}, r.round, r.status, r.board, r.moves, r.clock, r.last_cell as "lastCell",
+const roomQuery = `SELECT ${lobbyColumns}, r.round, r.tournament_code AS tournament, r.status, r.board, r.moves, r.clock, r.last_cell as "lastCell",
   r.winner, r.line, r.reason, r.host_delta as "hostDelta",
   coalesce(${canRematch}, false) as "canRematch",
   CASE WHEN ${pendingRematch} THEN json_build_object(
@@ -70,47 +64,6 @@ function checkRound(room: Room, round: unknown = 1) {
   if (round !== room.round) throw new HttpError(409, 'В комнате уже другая партия')
 }
 
-async function checkSession(db: PoolClient, id: string, session: string) {
-  // A profile link may have revoked the requesting session while we waited for the player lock.
-  const live = await db.query(
-    'SELECT 1 FROM sessions WHERE user_id=$1 AND digest=$2 AND expires_at>clock_timestamp() FOR SHARE',
-    [id, session],
-  )
-  if (!live.rowCount) throw new HttpError(401, 'Войдите в аккаунт заново')
-}
-
-// Called under the affected account locks. Even after a new game ends or a
-// new lobby closes, an old tab must never be able to revive the earlier game.
-export async function invalidateRematches(db: PoolClient, ids: string[]) {
-  await db.query(
-    `UPDATE rooms SET rematch_open=false, rematch_id=NULL, rematch_by=NULL, rematch_expires_at=NULL
-     WHERE rematch_open AND (host_id=ANY($1::uuid[]) OR guest_id=ANY($1::uuid[]))`,
-    [ids],
-  )
-}
-
-async function ensureFree(db: PoolClient, id: string, session: string) {
-  await checkSession(db, id, session)
-  const result = await db.query(
-    `SELECT 1 FROM rooms r WHERE ${participant} AND r.status IN ('waiting','playing')`,
-    [id],
-  )
-  if (result.rowCount) throw new HttpError(409, 'Сначала завершите текущую партию')
-  await invalidateRematches(db, [id])
-  await db.query('DELETE FROM unseen_timeout WHERE user_id=$1', [id])
-}
-
-// All room writes lock the participating accounts, in the same UUID order.
-// This also serializes competing joins, moderation and concurrent tabs, without
-// blocking other matches. Always re-read the position after obtaining the locks.
-async function lockPlayers(db: PoolClient, ids: string[]) {
-  const result = await db.query(
-    `SELECT id FROM users WHERE id=ANY($1::uuid[]) AND status='active' ORDER BY id FOR UPDATE`,
-    [ids],
-  )
-  if (result.rowCount !== ids.length) throw new HttpError(409, 'Игрок больше недоступен')
-}
-
 async function createRoom(
   db: PoolClient,
   id: string,
@@ -125,7 +78,7 @@ async function createRoom(
   await lockPlayers(db, [id])
   await ensureFree(db, id, session)
   for (let attempt = 0; attempt < 5; attempt++) {
-    const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('')
+    const code = newCode()
     const result = await db.query(
       `INSERT INTO rooms(code, host_id, host_color, is_private, board, mode, seconds, clock) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT DO NOTHING`,
@@ -181,7 +134,7 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
   const delta = Math.round(32 * (score - expected))
 
   await db.query(
-    `UPDATE rooms SET status='finished', finished_at=clock_timestamp(), rematch_open=true,
+    `UPDATE rooms SET status='finished', finished_at=clock_timestamp(), rematch_open=(tournament_code IS NULL),
      winner=$1, reason=$2, host_delta=$3, clock=$5 WHERE code=$4`,
     [winner, reason, delta, room.code, afterMove(room, room.clock, room.turn, room.serverNow, true)],
   )
@@ -202,6 +155,7 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
       [points, Number(outcome === 1), Number(outcome === 0.5), Number(outcome === 0), player.id],
     )
   }
+  if (room.tournament) await completePairing(db, room, winner)
 }
 
 function overdue(room: Room) {
@@ -229,6 +183,7 @@ async function currentRoom(pool: Pool, room: Room): Promise<Room> {
 }
 
 export async function expireRooms(pool: Pool) {
+  await expireTournaments(pool)
   const { rows } = await pool.query<{ code: string }>(
     `
     SELECT code FROM rooms WHERE status='playing' AND mode <> 'classic'
@@ -389,13 +344,28 @@ export function registerRooms(app: Express, pool: Pool) {
        LIMIT 1`,
       [user.id],
     )
-    if (!entry) return void res.json({ user, room: null })
-    const room = await currentRoom(pool, position(entry))
+    if (!entry)
+      return void res.json({ user, room: null, tournament: await activeTournament(pool, [user.id]) })
+    let room = await currentRoom(pool, position(entry))
     checkParticipant(room, user.id)
     await acknowledge(pool, room, user.id)
-    // A clock could have expired in this very request.
+    // Restoring the session can itself settle an expired game and put its
+    // winner on a new clock. Send that board immediately in this case.
+    if (room.tournament && room.reason === 'timeout') {
+      const {
+        rows: [next],
+      } = await pool.query<Room>(
+        `${roomQuery} WHERE ${participant} AND r.tournament_code=$2 AND r.status='playing' LIMIT 1`,
+        [user.id, room.tournament],
+      )
+      if (next) room = position(next)
+    }
     const player = room.host.id === user.id ? room.host : room.guest
-    res.json({ user: { ...user, ...player }, room })
+    res.json({
+      user: { ...user, ...player },
+      room,
+      tournament: room.tournament ? await activeTournament(pool, [user.id]) : undefined,
+    })
   })
 
   app.get('/api/rooms', async (_, res) => {

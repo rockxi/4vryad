@@ -7,6 +7,7 @@ import {
   TrophyIcon,
   RobotIcon,
   CheckCircleIcon,
+  TreeStructureIcon,
 } from '@phosphor-icons/react'
 import type { Color } from '../shared/game'
 import type { RematchAction, Room } from '../shared/api'
@@ -17,6 +18,7 @@ import { ModeLabel, PlayerClock } from './Clocks'
 
 type Props = {
   watching: boolean
+  stage?: string
   notify: (text: string) => void
   room: Room | null
   local: LocalGame | null
@@ -43,6 +45,17 @@ function OfferClock({ expiresAt, offset = 0 }: { expiresAt: number; offset?: num
       {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
     </span>
   )
+}
+
+function FirstMove({ start, offset = 0 }: { start: number; offset?: number }) {
+  const [, tick] = useState(0)
+  const left = Math.ceil((start - Date.now() - offset) / 1000)
+  useEffect(() => {
+    if (left <= 0) return
+    const handle = setTimeout(() => tick((n) => n + 1), 1000)
+    return () => clearTimeout(handle)
+  }, [left, start, offset])
+  return left > 0 ? <> · Часы через {left} с</> : null
 }
 
 function matchTip(match: Room | LocalGame, myColor: Color, myTurn: boolean) {
@@ -82,6 +95,7 @@ function spectatorTip(room: Room) {
 
 export function Match({
   watching,
+  stage,
   notify,
   room,
   local,
@@ -148,6 +162,15 @@ export function Match({
           </small>
         </div>
         <ModeLabel mode={match.mode} seconds={match.seconds} />
+        {room?.tournament && (
+          <span className="cup-round-label">
+            {stage || 'Турнир'}
+            {!watching && !done && (myColor === 'white' ? ' · Вы белыми' : ' · Вы чёрными')}
+            {!done && !moves && room.clock.startedAt !== null && (
+              <FirstMove start={room.clock.startedAt} offset={serverOffsetMs} />
+            )}
+          </span>
+        )}
       </div>
       <div className="players">
         {[myColor, flip(myColor)].map((color) => {
@@ -197,7 +220,11 @@ export function Match({
         </p>
       )}
       <div className={'match-actions' + (canRematch ? ' rematch-actions' : '')}>
-        {watching ? (
+        {room?.tournament && (watching || done) ? (
+          <button className={watching ? 'secondary stop-watch' : 'primary'} onClick={reset}>
+            <TreeStructureIcon weight="bold" />К сетке турнира
+          </button>
+        ) : watching ? (
           <button className="secondary stop-watch" onClick={reset}>
             <SignOutIcon weight="bold" /> Выйти из просмотра
           </button>
@@ -277,8 +304,12 @@ const guide = [
     'В разделе «Онлайн» нажмите «Смотреть» и выберите двух игроков. Регистрация не нужна. Значок ссылки в открытой партии позволяет пригласить зрителей. К комнатам по коду наблюдатели подключиться не могут.',
   ],
   [
+    'Участвуйте в турнирах',
+    'На вкладке «Турниры» выберите турнир с открытым набором или создайте свой на 3–16 игроков. При заполнении мест жеребьёвка определит пары. Победители идут дальше, при ничьей будет ещё одна партия со сменой цветов. Между встречами можно смотреть другие игры. Ваша следующая партия откроется сама.',
+  ],
+  [
     'Общайтесь в чате',
-    'Откройте чат в верхнем меню. На главной он общий. Войдите, чтобы написать сообщение. Наберите @ и выберите игрока из подсказок. Во время онлайн-партии сообщения доступны только вам и сопернику. Часы в это время продолжают идти.',
+    'На главной доступен общий чат. Войдите, чтобы написать сообщение. Наберите @ и выберите игрока из подсказок. Во время партии можно переключаться между общим и приватным чатом с соперником. Часы в это время продолжают идти.',
   ],
 ]
 export function Guide({ close }: { close: () => void }) {

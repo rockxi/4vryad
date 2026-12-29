@@ -12,6 +12,7 @@ import {
   PlayIcon,
   PlusIcon,
   RobotIcon,
+  TrophyIcon,
   UsersIcon,
 } from '@phosphor-icons/react'
 import type { Api, LobbyRoom, Room } from '../shared/api'
@@ -43,20 +44,36 @@ type SetupProps = {
   start: () => void
   openRooms: () => void
   openWatch: () => void
+  tournaments: () => void
+  competing: boolean
   busy: boolean
 }
 export function Setup(p: SetupProps) {
+  if (p.competing)
+    return (
+      <section className="panel stack setup">
+        <h1>Мой турнир</h1>
+        <p className="muted">Вы участвуете в турнире. Ваша следующая партия откроется автоматически.</p>
+        <button className="start" onClick={p.tournaments}>
+          <TrophyIcon weight="fill" />К турниру
+        </button>
+      </section>
+    )
   return (
     <section className="panel setup">
       <h1>Новая игра</h1>
       {!p.online && <img className="mascot" src="/bot.png" alt="" />}
-      <div className="segments" role="group" aria-label="Соперник">
+      <div className="segments game-tabs" role="group" aria-label="Соперник">
         <button aria-pressed={!p.online} onClick={() => p.setOnline(false)}>
           <RobotIcon weight="fill" />С ботом
         </button>
         <button aria-pressed={p.online} onClick={() => p.setOnline(true)}>
           <UsersIcon weight="fill" />
           Онлайн
+        </button>
+        <button disabled={p.busy} onClick={p.tournaments}>
+          <TrophyIcon weight="fill" />
+          Турниры
         </button>
       </div>
       <ModeButton value={p.timeControl} onClick={p.chooseMode} />

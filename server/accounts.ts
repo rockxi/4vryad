@@ -7,7 +7,8 @@ import { HttpError, transaction } from './db.ts'
 import { telegramIdentity } from './telegram.ts'
 import { cancelLogin, redeemLogin, reviewLogin, startLogin } from './telegram-login.ts'
 import { confirmLink, createLinkCode, previewLink, type LinkSession } from './links.ts'
-import { invalidateRematches } from './rooms.ts'
+import { invalidateRematches } from './lobby.ts'
+import { removeFromTournament } from './tournaments.ts'
 
 const playerColumns = 'id, name, rating, wins, draws, losses'
 const userColumns = `${playerColumns}, email, admin, (telegram_id IS NOT NULL) AS telegram`
@@ -201,12 +202,13 @@ function linkSession(res: Response): LinkSession {
 async function moderate(db: PoolClient, id: string, action: unknown) {
   const {
     rows: [target],
-  } = await db.query('SELECT admin FROM users WHERE id = $1 FOR UPDATE', [id])
+  } = await db.query('SELECT admin FROM users WHERE id = $1 FOR NO KEY UPDATE', [id])
   if (!target) throw new HttpError(404, 'Пользователь не найден')
   if (target.admin) throw new HttpError(403, 'Нельзя изменить аккаунт администратора')
   if (action !== 'active') {
     await db.query('DELETE FROM sessions WHERE user_id = $1', [id])
     await invalidateRematches(db, [id])
+    await removeFromTournament(db, id)
     await db.query(
       `UPDATE rooms SET status='cancelled', reason='moderation',
                          clock=jsonb_set(clock,'{startedAt}','null')
