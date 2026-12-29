@@ -24,6 +24,7 @@ import type { Room, User } from '../shared/api'
 import { findMentions, type ChatMessage, type ChatPlayer, type Mention } from '../shared/chat'
 import { ApiError, request } from './api'
 import { PlayerClock } from './Clocks'
+import { PlayerLink } from './PlayerLink'
 import './chat.css'
 
 type Props = {
@@ -256,7 +257,11 @@ function Transcript({
           const isTagged = tagged(message, user?.id)
           return (
             <div key={message.id} className="chat-message" data-own={own} data-mentioned={isTagged}>
-              {!own && <Avatar name={author.name} />}
+              {!own && (
+                <PlayerLink id={author.id} name={author.name}>
+                  <Avatar name={author.name} />
+                </PlayerLink>
+              )}
               <div className="chat-bubble">
                 <div className="chat-byline">
                   {own ? (

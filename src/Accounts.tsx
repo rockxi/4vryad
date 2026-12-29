@@ -3,6 +3,7 @@ import {
   CaretLeftIcon,
   CaretRightIcon,
   CheckCircleIcon,
+  ClockCounterClockwiseIcon,
   EyeIcon,
   EyeSlashIcon,
   KeyIcon,
@@ -18,6 +19,7 @@ import {
 import type { Api, ManagedUser, ProfileUpdate, Status, User } from '../shared/api.ts'
 import { request } from './api.ts'
 import { miniApp } from './telegram'
+import { PlayerLink } from './PlayerLink'
 import './accounts.css'
 import './profile.css'
 
@@ -373,6 +375,15 @@ export function Profile({
               <strong>{user.losses}</strong>Поражения
             </div>
           </div>
+          <PlayerLink
+            id={user.id}
+            name={user.name}
+            className="secondary my-history"
+            label="История партий и турниров"
+          >
+            <ClockCounterClockwiseIcon weight="bold" />
+            История партий и турниров
+          </PlayerLink>
           {user.admin && (
             <button className="primary" onClick={onAdmin}>
               <UsersIcon size={22} weight="bold" />
@@ -467,7 +478,7 @@ export function Leaderboard({ user }: { user: User | null }) {
                     <span>{i + 1}</span>
                   </td>
                   <th scope="row">
-                    {player.name}
+                    <PlayerLink id={player.id} name={player.name} />
                     {me && <em> (вы)</em>}
                   </th>
                   <td>{player.wins + player.draws + player.losses}</td>

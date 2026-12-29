@@ -49,7 +49,9 @@ export interface LiveRoom extends LobbyRoom {
 }
 
 export type TournamentStatus = 'waiting' | 'playing' | 'finished' | 'cancelled'
+export type TournamentFormat = 'classic' | 'places'
 export interface TournamentSummary extends TimeControl {
+  format: TournamentFormat
   code: string
   name: string
   size: number
@@ -59,7 +61,17 @@ export interface TournamentSummary extends TimeControl {
   ownerId: string | null
   champion: string | null // display name
 }
+export interface TournamentSource {
+  index: number // zero-based index into matches
+  outcome: 'winner' | 'loser'
+}
 export interface TournamentMatch {
+  kind?: 'main' | 'placement' | 'podium' | 'silver' // absent for legacy main brackets
+  places?: [number, number] // inclusive range of the current playoff
+  group?: number // first place of the original placement group (5 or 9)
+  sources?: [TournamentSource | null, TournamentSource | null]
+  winPlace?: number
+  lossPlace?: number
   stage: number // 1 = opening round
   slot: number // zero-based within stage
   a: string | null // entry IDs, ordered from top to bottom
@@ -75,6 +87,7 @@ export interface Tournament extends TournamentSummary {
     name: string
     rating: number
     out: boolean
+    place: number | null
   }[]
   matches: TournamentMatch[]
 }
@@ -109,7 +122,7 @@ export interface Api {
   'GET /api/me': { user: User | null; room: Room | null; tournament?: string | null }
   'GET /api/tournaments': { tournaments: TournamentSummary[] }
   'GET /api/tournaments/:code': { tournament: Tournament }
-  'POST /api/tournaments': { tournament: Tournament } // {name, size, mode, seconds}
+  'POST /api/tournaments': { tournament: Tournament } // {name, size, mode, seconds, format?: TournamentFormat}
   'POST /api/tournaments/:code/join': { tournament: Tournament }
   'POST /api/tournaments/:code/leave': { tournament: Tournament }
   'POST /api/tournaments/:code/cancel': { tournament: Tournament }

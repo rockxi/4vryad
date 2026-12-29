@@ -167,6 +167,11 @@ CREATE TABLE IF NOT EXISTS room_rounds (
   PRIMARY KEY (code, round)
 );
 
+-- Existing boards do not reveal the order of moves. Leave these logs NULL.
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS move_log integer[];
+ALTER TABLE rooms ALTER COLUMN move_log SET DEFAULT '{}';
+ALTER TABLE room_rounds ADD COLUMN IF NOT EXISTS move_log integer[];
+
 CREATE TABLE IF NOT EXISTS unseen_timeout (
   user_id uuid PRIMARY KEY REFERENCES users ON DELETE CASCADE,
   code text NOT NULL REFERENCES rooms ON DELETE CASCADE
@@ -204,7 +209,7 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$;
 CREATE INDEX IF NOT EXISTS users_chat_name ON users(chat_name_key(name)) WHERE status='active';
 
--- A bracket is a bounded tree (15 pairings at most). Only entry ids and
+-- The main draw and placement games form a bounded graph. Only entry ids and
 -- room codes are stored in it, never profile data. All advancement and room
 -- creation for one tournament happens under its row lock in one transaction.
 CREATE TABLE IF NOT EXISTS tournaments (
@@ -221,6 +226,8 @@ CREATE TABLE IF NOT EXISTS tournaments (
 );
 CREATE INDEX IF NOT EXISTS tournaments_owner ON tournaments(owner_id);
 CREATE INDEX IF NOT EXISTS tournaments_status ON tournaments(status, created_at DESC);
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS format text NOT NULL DEFAULT 'classic'
+  CHECK (format IN ('classic', 'places'));
 
 -- An entry survives account deletion so even old brackets can be displayed.
 CREATE TABLE IF NOT EXISTS tournament_entries (
@@ -232,5 +239,15 @@ CREATE TABLE IF NOT EXISTS tournament_entries (
   UNIQUE (tournament_code, user_id)
 );
 CREATE INDEX IF NOT EXISTS tournament_entries_user ON tournament_entries(user_id);
+ALTER TABLE tournament_entries ADD COLUMN IF NOT EXISTS place smallint CHECK (place BETWEEN 1 AND 16);
+CREATE UNIQUE INDEX IF NOT EXISTS tournament_rank ON tournament_entries(tournament_code, place)
+  WHERE place IS NOT NULL;
+-- The final was always the last game in the original elimination bracket.
+-- Backfill only the two places it actually decided, leaving shared exits unranked.
+UPDATE tournament_entries e SET place=CASE WHEN t.matches->-1->>'winner'=e.id::text THEN 1 ELSE 2 END
+  FROM tournaments t
+  WHERE t.code=e.tournament_code AND t.format='classic' AND t.status='finished' AND e.place IS NULL
+    AND (t.matches->-1->>'winner'=e.id::text OR
+      (t.matches->-1->>'status'='finished' AND e.id::text IN (t.matches->-1->>'a',t.matches->-1->>'b')));
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS tournament_code text REFERENCES tournaments;
 CREATE INDEX IF NOT EXISTS rooms_tournament ON rooms(tournament_code) WHERE tournament_code IS NOT NULL;

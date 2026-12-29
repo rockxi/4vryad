@@ -14,11 +14,13 @@ import type { RematchAction, Room } from '../shared/api'
 import { flip, levels, type LocalGame } from './game'
 import { Chip } from './Setup'
 import { ShareWatch } from './Watch'
+import { PlayerLink } from './PlayerLink'
 import { ModeLabel, PlayerClock } from './Clocks'
 
 type Props = {
   watching: boolean
   stage?: string
+  place?: number | null
   notify: (text: string) => void
   room: Room | null
   local: LocalGame | null
@@ -96,6 +98,7 @@ function spectatorTip(room: Room) {
 export function Match({
   watching,
   stage,
+  place,
   notify,
   room,
   local,
@@ -165,6 +168,7 @@ export function Match({
         {room?.tournament && (
           <span className="cup-round-label">
             {stage || 'Турнир'}
+            {!watching && done && place && ' · Ваше место — ' + place}
             {!watching && !done && (myColor === 'white' ? ' · Вы белыми' : ' · Вы чёрными')}
             {!done && !moves && room.clock.startedAt !== null && (
               <FirstMove start={room.clock.startedAt} offset={serverOffsetMs} />
@@ -186,7 +190,11 @@ export function Match({
               <div className="details">
                 <b>
                   {bot && <RobotIcon weight="fill" />}
-                  {!watching && color === myColor ? 'Вы' : bot ? 'Бот' : player?.name}
+                  {!watching && color === myColor
+                    ? 'Вы'
+                    : bot
+                      ? 'Бот'
+                      : player && <PlayerLink id={player.id} name={player.name} />}
                 </b>
                 <small>
                   {player
@@ -305,7 +313,11 @@ const guide = [
   ],
   [
     'Участвуйте в турнирах',
-    'На вкладке «Турниры» выберите турнир с открытым набором или создайте свой на 3–16 игроков. При заполнении мест жеребьёвка определит пары. Победители идут дальше, при ничьей будет ещё одна партия со сменой цветов. Между встречами можно смотреть другие игры. Ваша следующая партия откроется сама.',
+    'В турнире на выбывание одно поражение завершает участие. В формате «За все места» проигравшие продолжают борьбу в своей части сетки. После поражения в полуфинале ещё можно выиграть серебро. Между встречами можно смотреть другие игры. Ваша следующая партия откроется сама.',
+  ],
+  [
+    'Посмотрите партию в 3D',
+    'В своём профиле выберите «История партий и турниров». Профиль другого игрока откроется по имени в рейтинге или по аватарке в чате. Выберите партию, чтобы осмотреть финальную позицию и повторить последний ход. Закрытые партии доступны только участникам.',
   ],
   [
     'Общайтесь в чате',

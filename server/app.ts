@@ -6,6 +6,7 @@ import type { Pool } from 'pg'
 import { registerAccounts } from './accounts.ts'
 import { registerChat } from './chat.ts'
 import { HttpError } from './db.ts'
+import { registerHistory } from './history.ts'
 import { registerRooms } from './rooms.ts'
 import { registerTournaments } from './tournaments.ts'
 
@@ -86,6 +87,7 @@ export function createApp(
   })
 
   registerAccounts(app, pool, production, telegramToken)
+  registerHistory(app, pool)
   registerChat(app, pool)
   registerRooms(app, pool)
   registerTournaments(app, pool)

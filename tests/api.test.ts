@@ -335,13 +335,17 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       DROP COLUMN mode, DROP COLUMN seconds, DROP COLUMN clock,
       DROP COLUMN round, DROP COLUMN rematch_open, DROP COLUMN rematch_id,
       DROP COLUMN rematch_by, DROP COLUMN rematch_expires_at,
-      DROP COLUMN tournament_code;
+      DROP COLUMN move_log, DROP COLUMN tournament_code;
       DROP TABLE tournament_entries, tournaments;
       ALTER TABLE unseen_timeout DROP COLUMN round;
       DROP TABLE room_rounds`)
     await migrate(pool)
     await migrate(pool)
     samePosition((await alice('/me')).room, played)
+    assert.equal(
+      (await pool.query('SELECT move_log FROM rooms WHERE code=$1', [room.code])).rows[0].move_log,
+      null,
+    )
     assert.equal(played.mode, 'classic')
     assert.equal(played.round, 1)
     assert.deepEqual(played.clock, { white: 0, black: 0, startedAt: null })
@@ -1294,15 +1298,16 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
     (await anon(cups)).tournaments.find((cup: TournamentSummary) => cup.code === code)
   const watch = async (code: string): Promise<Room> => (await anon('/rooms/' + code + '/watch')).room
 
-  async function startCup(roster: ReturnType<typeof browser>[]) {
+  async function startCup(roster: ReturnType<typeof browser>[], format?: Tournament['format']) {
     const [owner, ...others] = roster
     const size = roster.length
-    const { tournament } = await owner(cups, { ...settings, size, mode: 'timed', seconds: 15 })
+    const { tournament } = await owner(cups, { ...settings, size, mode: 'timed', seconds: 15, format })
     const path = cups + '/' + tournament.code
     await Promise.all(others.map((request) => request(path + '/join', {})))
     const cup = await readCup(path)
     assert.equal(cup.status, 'playing')
     assert.equal(cup.count, size)
+    assert.equal(cup.format, format ?? 'classic')
     function player(entryId: string | null) {
       const userId = cup.entries.find((entry) => entry.id === entryId)?.userId
       assert.ok(userId)
@@ -1328,6 +1333,8 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
         { size: 17 },
         { size: 3.5 },
         { size: '4' },
+        { format: null },
+        { format: 'invalid' },
         { mode: 'classic', seconds: 0 },
         { seconds: 12 },
       ])
@@ -1336,6 +1343,7 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       const path = cups + '/' + cup.code
       assert.match(cup.code, /^[A-Z0-9]{6}$/)
       assert.equal(cup.status, 'waiting')
+      assert.equal(cup.format, 'classic')
       assert.equal(cup.name, settings.name)
       assert.equal(cup.ownerId, (await owner('/me')).user.id)
       assert.equal(cup.entries.length, 1)
@@ -1595,6 +1603,215 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       }
     },
   )
+
+  const playoffRoster = await entrants(16)
+  await t.test(
+    'upgrade preserves live classic brackets and backfills decided legacy finalists',
+    async () => {
+      const { cup, path, player } = await startCup(playoffRoster.slice(0, 3), 'classic')
+      const past = (await anon(cups)).tournaments.find(
+        (t: TournamentSummary) => t.status === 'finished',
+      )!
+      // Mimic a release before match sources and individual places were stored.
+      await pool.query(
+        `UPDATE tournaments t SET matches=(
+      SELECT jsonb_agg(m.value - ARRAY['kind','sources','winPlace','lossPlace'] ORDER BY m.ordinality)
+      FROM jsonb_array_elements(t.matches) WITH ORDINALITY m) WHERE code=$1`,
+        [cup.code],
+      )
+      await pool.query(
+        'ALTER TABLE tournaments DROP COLUMN format; ALTER TABLE tournament_entries DROP COLUMN place',
+      )
+      await migrate(pool)
+      await migrate(pool)
+      const restored = await readCup(cups + '/' + past.code)
+      assert.equal(restored.format, 'classic')
+      assert.equal(restored.entries.find((e) => e.place === 1)?.name, past.champion)
+      assert.equal(restored.champion, past.champion)
+      const live = cup.matches.find((m) => m.status === 'playing')!
+      await player(live.b)('/rooms/' + live.room + '/leave', {})
+      const final = (await readCup(path)).matches.at(-1)!
+      assert.equal(final.status, 'playing')
+      await player(final.a)('/rooms/' + final.room + '/leave', {})
+      const ended = await readCup(path)
+      assert.equal(ended.status, 'finished')
+      assert.equal(ended.format, 'classic')
+      assert.equal(ended.entries.find((e) => e.place === 1)?.id, final.b)
+      assert.equal(ended.entries.find((e) => e.place === 2)?.id, final.a)
+    },
+  )
+
+  await t.test(
+    'placement playoffs decide every rank exactly once for 3 through 16 players',
+    async () => {
+      const placementGames = [0, 0, 1, 2, 4, 5, 7, 9, 12]
+      for (let size = 3; size <= 16; size++) {
+        const { cup, path, player } = await startCup(playoffRoster.slice(0, size), 'places')
+        assert.equal((await listedCup(cup.code)).format, 'places')
+        const capacity = 2 ** Math.ceil(Math.log2(size))
+        let t = cup
+        const ranks = new Map<string, number>()
+        const games = new Set<string>()
+        for (let step = 0; step < 10 && t.status === 'playing'; step++) {
+          const live = t.matches.filter((m) => m.status === 'playing')
+          assert.ok(live.length)
+          const ids = live.flatMap((m) => [m.a!, m.b!])
+          assert.equal(new Set(ids).size, ids.length)
+          assert.ok(ids.every((id) => !ranks.has(id)))
+          await Promise.all(
+            live.map((m, i) => {
+              assert.ok(m.room && !games.has(m.room))
+              games.add(m.room)
+              return player((step + i) % 2 === 0 ? m.a : m.b)('/rooms/' + m.room + '/leave', {})
+            }),
+          )
+          t = await readCup(path)
+          for (const entry of t.entries) {
+            if (ranks.has(entry.id)) assert.equal(entry.place, ranks.get(entry.id))
+            assert.equal(entry.out, entry.place !== null)
+            if (entry.place) ranks.set(entry.id, entry.place)
+          }
+        }
+        assert.equal(t.status, 'finished')
+        assert.deepEqual(
+          [...ranks.values()].sort((a, b) => a - b),
+          Array.from({ length: size }, (_, i) => i + 1),
+        )
+        assert.equal(t.champion, t.entries.find((e) => e.place === 1)?.name)
+        assert.equal((await listedCup(cup.code)).champion, t.champion)
+        const semis = t.matches.filter(
+          (m) => m.kind === 'main' && m.stage === Math.log2(capacity) - 1 && m.room,
+        )
+        const gold = t.matches.find((m) => m.kind === 'main' && m.winPlace === 1)!
+        const podium = t.matches.find((m) => m.kind === 'podium')
+        const silver = t.matches.find((m) => m.kind === 'silver')!
+        const loser = (m: Tournament['matches'][number]) => (m.winner === m.a ? m.b : m.a)
+        assert.equal(ranks.get(gold.winner!), 1)
+        assert.equal(silver.a, loser(gold))
+        if (size === 3) {
+          assert.equal(podium, undefined)
+          assert.equal(silver.b, loser(semis[0]))
+        } else {
+          assert.ok(podium)
+          assert.deepEqual([podium.a, podium.b], semis.map(loser))
+          assert.equal(ranks.get(loser(podium)!), 4)
+          assert.equal(silver.b, podium.winner)
+        }
+        assert.equal(ranks.get(silver.winner!), 2)
+        assert.equal(ranks.get(loser(silver)!), 3)
+        for (const [index, m] of t.matches.entries()) {
+          if (m.sources) {
+            const inputs = m.sources.map((s) => {
+              if (!s) return null
+              assert.ok(s.index < index)
+              const earlier = t.matches[s.index]
+              return s.outcome === 'winner' ? earlier.winner : loser(earlier)
+            })
+            assert.deepEqual([m.a, m.b], inputs)
+          }
+          if (m.kind === 'main' && m.room) {
+            const placesFrom = 2 ** (Math.log2(capacity) - m.stage)
+            if (placesFrom >= 4) {
+              const rank = ranks.get(loser(m)!)!
+              assert.ok(rank > placesFrom && rank <= 2 * placesFrom)
+            }
+          }
+          if (m.winPlace) assert.equal(ranks.get(m.winner!), m.winPlace)
+          if (m.lossPlace) assert.equal(ranks.get(loser(m)!), m.lossPlace)
+        }
+        const extra =
+          placementGames[Math.min(4, Math.max(0, size - 4))] + placementGames[Math.max(0, size - 8)]
+        assert.equal(games.size, size - 1 + (size === 3 ? 1 : 2) + extra)
+        const saved = await pool.query('SELECT code FROM rooms WHERE tournament_code=$1', [t.code])
+        assert.equal(saved.rowCount, games.size)
+      }
+    },
+  )
+
+  await t.test(
+    'ranked finalists are released while silver is pending and a draw swaps colours',
+    async () => {
+      const { cup, path, player } = await startCup(playoffRoster.slice(0, 4), 'places')
+      const [first, second] = cup.matches
+      await player(first.b)('/rooms/' + first.room + '/leave', {})
+      assert.equal((await player(first.b)('/me')).tournament, cup.code)
+      await player(first.b)('/rooms', open, 409)
+      await player(second.b)('/rooms/' + second.room + '/leave', {})
+      const next = await readCup(path)
+      const final = next.matches.find((m) => m.winPlace === 1)!
+      const podium = next.matches.find((m) => m.kind === 'podium')!
+      assert.equal(final.status, 'playing')
+      assert.equal(podium.status, 'playing')
+      await player(final.b)('/rooms/' + final.room + '/leave', {})
+      const waiting = await readCup(path)
+      assert.equal(waiting.status, 'playing')
+      assert.equal(waiting.champion, (await player(final.a)('/me')).user.name)
+      assert.ok(!(await player(final.a)('/me')).tournament)
+      const separate = (await player(final.a)('/rooms', open)).room
+      await player(podium.b)('/rooms/' + podium.room + '/leave', {})
+      assert.ok(!(await player(podium.b)('/me')).tournament)
+      const silver = (await readCup(path)).matches.find((m) => m.kind === 'silver')!
+      assert.equal((await player(final.b)('/me')).room.code, silver.room)
+      assert.equal((await player(podium.a)('/me')).room.code, silver.room)
+      const game = await watch(silver.room!)
+      const pair = [player(silver.a), player(silver.b)]
+      if (game.hostColor === 'black') pair.reverse()
+      for (const [moves, cell] of drawSequence.entries()) {
+        await pair[moves % 2]('/rooms/' + game.code + '/move', { moves, cell })
+      }
+      const replay = (await readCup(path)).matches.find((m) => m.kind === 'silver')!
+      assert.notEqual(replay.room, silver.room)
+      assert.notEqual((await watch(replay.room!)).hostColor, game.hostColor)
+      await player(replay.a)('/rooms/' + replay.room + '/leave', {})
+      const end = await readCup(path)
+      assert.equal(end.status, 'finished')
+      assert.equal(end.entries.find((e) => e.place === 2)?.id, replay.b)
+      assert.equal((await player(final.a)('/me')).room.code, separate.code)
+      await player(final.a)('/rooms/' + separate.code + '/leave', {})
+    },
+  )
+
+  await t.test(
+    'restoring an expired semifinal in places mode immediately opens the next board',
+    async () => {
+      const { cup, path, player } = await startCup(playoffRoster.slice(0, 3), 'places')
+      const semi = cup.matches.find((m) => m.status === 'playing')!
+      const game = await watch(semi.room!)
+      const black = player(game.hostColor === 'black' ? semi.a : semi.b)
+      await elapse(game.code, 31_000)
+      const resumed = await black('/me')
+      const final = (await readCup(path)).matches.find((m) => m.winPlace === 1)!
+      assert.equal(resumed.room.code, final.room)
+      assert.equal(resumed.room.status, 'playing')
+      await black('/rooms/' + final.room + '/leave', {})
+      const silver = (await readCup(path)).matches.find((m) => m.kind === 'silver')!
+      await black('/rooms/' + silver.room + '/leave', {})
+      assert.equal((await readCup(path)).status, 'finished')
+    },
+  )
+
+  await t.test('withdrawals and moderation settle places by walkover without extra games', async () => {
+    const { cup, path, player } = await startCup(playoffRoster.slice(0, 4), 'places')
+    const [first, second] = cup.matches
+    await player(first.b)('/rooms/' + first.room + '/leave', {})
+    await player(first.a)(path + '/leave', {})
+    const target = (await player(second.b)('/me')).user
+    await root('/admin/users/' + target.id, undefined, 200, 'DELETE')
+    const ended = await readCup(path)
+    assert.equal(ended.status, 'finished')
+    const places = ended.entries.sort((a, b) => a.place! - b.place!)
+    assert.deepEqual(
+      places.map((e) => e.place),
+      [1, 2, 3, 4],
+    )
+    assert.deepEqual(
+      places.map((e) => e.id),
+      [second.a, first.b, first.a, second.b],
+    )
+    assert.equal(places[3].userId, null)
+    assert.equal(ended.matches.filter((m) => m.room).length, 2)
+    assert.ok(!(await player(second.a)('/me')).tournament)
+  })
 
   async function linkPair(n: number) {
     const mail = browser(telegramUrl)

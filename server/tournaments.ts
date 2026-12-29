@@ -2,7 +2,13 @@ import { bracket } from '../shared/bracket.ts'
 import { randomInt } from 'node:crypto'
 import type { Express } from 'express'
 import type { Pool, PoolClient } from 'pg'
-import type { Room, Tournament, TournamentMatch, TournamentSummary } from '../shared/api.ts'
+import type {
+  Room,
+  Tournament,
+  TournamentMatch,
+  TournamentSource,
+  TournamentSummary,
+} from '../shared/api.ts'
 import { control, initialClock } from '../shared/clock.ts'
 import { emptyBoard, type Color } from '../shared/game.ts'
 import { HttpError, transaction } from './db.ts'
@@ -16,11 +22,11 @@ import {
   userId,
 } from './lobby.ts'
 
-const summary = `t.code, t.name, t.size, t.mode, t.seconds, t.created_at AS "createdAt",
+const summary = `t.code, t.name, t.format, t.size, t.mode, t.seconds, t.created_at AS "createdAt",
   t.owner_id AS "ownerId", CASE WHEN ${expiredSignup} THEN 'cancelled' ELSE t.status END AS status,
-  CASE WHEN t.status='finished' THEN coalesce(u.name,'Удалённый игрок') END AS champion`
+  CASE WHEN w.id IS NOT NULL THEN coalesce(u.name,'Удалённый игрок') END AS champion`
 const tables = `FROM tournaments t
-  LEFT JOIN tournament_entries w ON w.id=(t.matches->-1->>'winner')::uuid
+  LEFT JOIN tournament_entries w ON w.tournament_code=t.code AND w.place=1
   LEFT JOIN users u ON u.id=w.user_id`
 
 function checkedCode(value: string) {
@@ -45,7 +51,7 @@ async function read(db: Pool | PoolClient, code: string) {
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS count, coalesce(json_agg(json_build_object(
         'id', e.id, 'userId', e.user_id, 'name', coalesce(p.name, 'Удалённый игрок'),
-        'rating', coalesce(p.rating, 0), 'out', e.eliminated)
+        'rating', coalesce(p.rating, 0), 'out', e.eliminated, 'place', e.place)
         ORDER BY e.created_at, e.id), '[]') AS entries
       FROM tournament_entries e LEFT JOIN users p ON p.id=e.user_id WHERE e.tournament_code=t.code
     ) roster
@@ -63,13 +69,13 @@ async function lockBracket(db: PoolClient, code: string) {
   return read(db, code)
 }
 
-function seed(entries: Tournament['entries']) {
+function seed({ entries, format }: Tournament) {
   const seats = entries.map((e) => e.id)
   for (let i = seats.length - 1; i > 0; i--) {
     const j = randomInt(i + 1)
     ;[seats[i], seats[j]] = [seats[j], seats[i]]
   }
-  return bracket(seats)
+  return bracket(seats, format)
 }
 
 async function openGame(db: PoolClient, t: Tournament, match: TournamentMatch, color: Color) {
@@ -111,30 +117,67 @@ function resolved(match: TournamentMatch) {
   return match.status === 'finished' || match.status === 'bye'
 }
 
-// Process children before parents. A single finish can resolve several byes
-// and open a new pairing without waiting for unrelated branches of the tree.
+function loser(match: TournamentMatch) {
+  return match.winner === match.a ? match.b : match.a
+}
+
+function fromSource(t: Tournament, source: TournamentSource | null) {
+  if (!source) return null
+  const prior = t.matches[source.index]
+  if (!resolved(prior)) return null
+  return source.outcome === 'winner' ? prior.winner : loser(prior)
+}
+
+// Brackets already running at upgrade have only stage and slot coordinates.
+// Their opening seats, winners and active room codes must remain untouched.
+function upgradeClassic(t: Tournament) {
+  if (t.format !== 'classic' || t.matches[0].kind) return
+  const layout = bracket(t.entries.map((e) => e.id))
+  t.matches = t.matches.map((match, i) => ({ ...layout[i], ...match }))
+}
+
+async function assignPlace(db: PoolClient, t: Tournament, id: string | null, place?: number) {
+  if (!id || !place) return
+  const e = t.entries.find((e) => e.id === id)!
+  if (e.place === place) return
+  if (e.place !== null) throw new Error('Conflicting tournament place')
+  e.place = place
+  if (t.format === 'places') e.out = true
+  await db.query('UPDATE tournament_entries SET place=$2, eliminated=$3 WHERE id=$1', [id, place, e.out])
+}
+
+// A single pass in dependency order may resolve several byes, assign final
+// places and launch simultaneous games across independent placement groups.
 async function advance(db: PoolClient, t: Tournament) {
-  const live = new Set(t.entries.filter((e) => !e.out).map((e) => e.id))
+  upgradeClassic(t)
+  const live = (id: string | null) => t.entries.some((e) => e.id === id && !e.out)
   for (const match of t.matches) {
-    if (match.status !== 'pending') continue
-    if (match.stage > 1) {
-      const prev = t.matches.filter((m) => m.stage === match.stage - 1)
-      const left = prev[2 * match.slot],
-        right = prev[2 * match.slot + 1]
-      match.a = left.winner
-      match.b = right.winner
-      if (!resolved(left) || !resolved(right)) continue
+    if (match.status === 'pending') {
+      if (match.sources) {
+        match.a = fromSource(t, match.sources[0])
+        match.b = fromSource(t, match.sources[1])
+        if (match.sources.some((source) => source && !resolved(t.matches[source.index]))) continue
+      }
+      if (live(match.a) && live(match.b)) {
+        await openGame(db, t, match, randomInt(2) ? 'white' : 'black')
+      } else {
+        match.status = 'bye'
+        // A withdrawn entry forfeits all subsequent games without changing Elo.
+        // If both dropped out, keep their original draw order to settle the ranks.
+        const fallback = t.format === 'places' ? (match.a ?? match.b) : null
+        match.winner = [match.a, match.b].find(live) ?? fallback
+      }
     }
-    const a = match.a && live.has(match.a) ? match.a : null
-    const b = match.b && live.has(match.b) ? match.b : null
-    if (a && b) await openGame(db, t, match, randomInt(2) ? 'white' : 'black')
-    else {
-      match.status = 'bye'
-      match.winner = a ?? b
-    }
+    if (!resolved(match)) continue
+    await assignPlace(db, t, match.winner, match.winPlace)
+    if (t.format === 'places' || match.status === 'finished')
+      await assignPlace(db, t, loser(match), match.lossPlace)
   }
-  const final = t.matches.at(-1)!
-  const status = resolved(final) ? (final.winner ? 'finished' : 'cancelled') : 'playing'
+  const status = t.matches.every(resolved)
+    ? t.entries.some((e) => e.place === 1)
+      ? 'finished'
+      : 'cancelled'
+    : 'playing'
   await db.query(
     `UPDATE tournaments SET status=$2,matches=$3,
     finished_at=CASE WHEN $2='playing' THEN NULL ELSE clock_timestamp() END WHERE code=$1`,
@@ -161,7 +204,7 @@ export async function completePairing(db: PoolClient, room: Room, winner: Color 
     const first = winner === room.hostColor
     match.status = 'finished'
     match.winner = first ? match.a : match.b
-    await eliminate(db, t, first ? match.b : match.a)
+    if (t.format === 'classic') await eliminate(db, t, first ? match.b : match.a)
   }
   await advance(db, t)
 }
@@ -200,6 +243,8 @@ export async function removeFromTournament(db: PoolClient, id: string) {
   const code = await activeTournament(db, [id])
   if (!code) return
   const t = await lockBracket(db, code)
+  // A parallel finish may have just settled this player's place by walkover.
+  if (!t.entries.some((e) => e.userId === id && !e.out)) return
   if (t.status === 'waiting' || t.status === 'playing') await withdraw(db, t, id, true)
 }
 
@@ -208,7 +253,8 @@ async function addEntry(db: PoolClient, code: string, id: string) {
 }
 
 async function create(db: PoolClient, id: string, session: string, body: Record<string, unknown>) {
-  const { size, mode, seconds } = body
+  const { size, mode, seconds, format = 'classic' } = body
+  if (format !== 'classic' && format !== 'places') throw new HttpError(400, 'Выберите формат турнира')
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if ([...name].length < 2 || name.length > 48 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name))
     throw new HttpError(400, 'Введите название турнира от 2 до 48 символов')
@@ -228,9 +274,9 @@ async function create(db: PoolClient, id: string, session: string, body: Record<
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = newCode()
     const inserted = await db.query(
-      `INSERT INTO tournaments(code,owner_id,name,size,mode,seconds)
-      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-      [code, id, name, size, mode, tc.seconds],
+      `INSERT INTO tournaments(code,owner_id,name,size,mode,seconds,format)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+      [code, id, name, size, mode, tc.seconds, format],
     )
     if (!inserted.rowCount) continue
     await addEntry(db, code, id)
@@ -260,7 +306,7 @@ async function update(
     await addEntry(db, code, id)
     if (t.count + 1 === t.size) {
       const full = await read(db, code)
-      full.matches = seed(full.entries)
+      full.matches = seed(full)
       await advance(db, full)
     }
   }

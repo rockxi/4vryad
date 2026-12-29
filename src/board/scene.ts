@@ -346,7 +346,10 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
         disposeChips()
         chips = buildChips()
       }
-      if (moved || modelChanged) loadPosition(moved)
+      if (moved || modelChanged) {
+        const cell = next.lastCell
+        loadPosition(cell != null && next.board[cell].length > previous.board[cell].length)
+      }
       if (moved || winnerChanged || next.lastCell !== previous.lastCell) markMoves()
       if (
         moved ||

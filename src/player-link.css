@@ -1,0 +1,42 @@
+button.player-link {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: bottom;
+  border-radius: 4px;
+}
+button.player-link:hover {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.account-leaders .player-link {
+  color: var(--blue);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  min-height: 32px;
+}
+.chat-message button.player-link {
+  display: grid;
+  flex: 0 0 32px;
+  border-radius: 50%;
+}
+.chat-message button.player-link:hover {
+  box-shadow: 0 0 0 2px var(--blue);
+  text-decoration: none;
+}
+.account button.player-link.my-history {
+  display: flex;
+  justify-content: center;
+  white-space: normal;
+  font-size: 15px;
+  text-align: center;
+}

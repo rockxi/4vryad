@@ -5,6 +5,7 @@ import {
   ArrowsInIcon,
   ArrowsOutIcon,
   ArrowCounterClockwiseIcon,
+  ArrowLeftIcon,
   BookOpenIcon,
   CubeIcon,
   GearSixIcon,
@@ -45,7 +46,8 @@ import { Match, Guide } from './Match'
 import { WatchList } from './Watch'
 import { Chat } from './Chat'
 import { initialTournament, useTournament, entrant, currentMatch } from './useTournament'
-import { roundName } from '../shared/bracket'
+import { matchName } from '../shared/bracket'
+import { PlayerNavigation, profileLink, type PlayerPage } from './PlayerLink'
 
 import { CompactClocks } from './Clocks'
 import { ModePicker } from './Modes'
@@ -55,6 +57,8 @@ import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from 
 import './themes.css'
 import './social.css'
 const Tournaments = lazy(() => import('./Tournaments').then((m) => ({ default: m.Tournaments })))
+const PlayerPanel = lazy(() => import('./PlayerPanel'))
+const initialPlayer = profileLink()
 
 const TelegramApproval = lazy(() =>
   import('./TelegramLogin').then((m) => ({ default: m.TelegramApproval })),
@@ -65,6 +69,7 @@ const titles = {
   auth: 'Аккаунт «4 в ряд 3D»',
   approve: 'Вход на сайт',
   profile: 'Мой профиль',
+  player: 'Профиль игрока',
   admin: 'Пользователи',
   rating: 'Рейтинг игроков',
   guide: 'Как играть',
@@ -101,7 +106,10 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
   const [notice, notify] = useState('')
-  const [modal, open] = useState<DialogName | null>(null)
+  const [modal, open] = useState<DialogName | null>(initialPlayer ? 'player' : null)
+  const [profiles, setProfiles] = useState<PlayerPage[]>(initialPlayer ? [initialPlayer] : [])
+  const [returnTo, setReturnTo] = useState<DialogName | 'chat' | null>(null)
+  const profile = modal === 'player' ? profiles.at(-1) : undefined
   const [startLink, setStartLink] = useState(false)
   const [pending, setPending] = useState('')
   const [inviteCode, setInviteCode] = useState(invitation)
@@ -133,7 +141,7 @@ function App() {
   const other = useTournament(competing && competing !== visibleCode ? competing : null)
   const active = competing && competing !== visibleCode ? other : tournament
   const pairing = active.data && currentMatch(active.data, user?.id)
-  const stage = tournament.data?.matches.find((m) => m.room === room?.code)?.stage
+  const stage = tournament.data?.matches.find((m) => m.room === room?.code)
   const docked = wide && !phone && !match && !settings && !big && !showTournaments
   const showDock = docked && !collapsed
   useEffect(() => {
@@ -172,6 +180,26 @@ function App() {
     setInviteCode('')
     setPending('')
     open(null)
+  }
+  function visitPlayer(id: string) {
+    if (profile?.id === id && !profile.replay) return
+    if (!profile) setReturnTo(chatOpen ? 'chat' : modal)
+    setChatOpen(false)
+    setProfiles((stack) => [...(profile ? stack.slice(-9) : []), { id, tab: 'games', page: 0 }])
+    open('player')
+  }
+  function updateProfile(update: Partial<PlayerPage>) {
+    setProfiles((stack) => stack.map((p, i) => (i === stack.length - 1 ? { ...p, ...update } : p)))
+  }
+  function backProfile() {
+    if (profile?.replay)
+      updateProfile({ replay: undefined, selected: profile.replay.code + '.' + profile.replay.round })
+    else if (profiles.length > 1) setProfiles((stack) => stack.slice(0, -1))
+    else if (returnTo === 'chat') {
+      close()
+      setChatOpen(true)
+    } else if (returnTo) open(returnTo)
+    else close()
   }
   const reset = () => {
     setWatching(false)
@@ -220,17 +248,19 @@ function App() {
     looks[skin].accent,
     chatOpen
       ? () => setChatOpen(false)
-      : modal
-        ? close
-        : settings
-          ? () => customize(false)
-          : big
-            ? () => expand(false)
-            : !playing && match
-              ? exitResult
-              : showTournaments
-                ? () => tournaments(page ? '' : null)
-                : null,
+      : profile
+        ? backProfile
+        : modal
+          ? close
+          : settings
+            ? () => customize(false)
+            : big
+              ? () => expand(false)
+              : !playing && match
+                ? exitResult
+                : showTournaments
+                  ? () => tournaments(page ? '' : null)
+                  : null,
   )
   const showSmallClocks = (big || !!settings) && live && match && match.mode !== 'classic'
   function home() {
@@ -285,6 +315,17 @@ function App() {
   }
   // A spectator link can be reloaded and shared without a session or exposing a private code.
   const watchedCode = watching ? room?.code : undefined
+  useEffect(() => {
+    const url = new URL(location.href)
+    if (profile) url.searchParams.set('player', profile.id)
+    else url.searchParams.delete('player')
+    // Only include a replay once the server has confirmed it is public.
+    const replay = profile?.replay
+    if (replay?.isPrivate === false) url.searchParams.set('game', replay.code + '.' + replay.round)
+    else url.searchParams.delete('game')
+    if (url.href !== location.href) history.replaceState(null, '', url)
+    document.querySelector('.dialog.player-view')?.scrollTo(0, 0)
+  }, [profile])
   useEffect(() => {
     if (!ready) return
     const url = new URL(location.href)
@@ -387,7 +428,7 @@ function App() {
       setCompeting(state.tournament || null)
       const previousResult =
         state.room?.status === 'finished' &&
-        (pending || inviteCode || watchLink || page !== null || (local && !local.winner))
+        (pending || inviteCode || watchLink || profile || page !== null || (local && !local.winner))
       if (state.room?.reason === 'timeout' && previousResult) {
         const color =
           state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
@@ -407,7 +448,7 @@ function App() {
         ai.end()
         customize(false)
         close()
-      } else if (state.tournament && !watchLink && page === null) {
+      } else if (state.tournament && !watchLink && page === null && !profile) {
         tournaments(state.tournament)
       } else if (afterLogin) {
         close()
@@ -585,396 +626,436 @@ function App() {
   }
 
   return (
-    <div
-      className={'app' + (big ? ' expanded' : '')}
-      onPointerDown={() => {
-        if (sound) enableSound()
-      }}
-    >
+    <PlayerNavigation.Provider value={visitPlayer}>
       <div
-        className={'scenery ' + (theme === 'custom' && !photo ? 'sky' : theme)}
-        style={theme === 'custom' && photo ? { backgroundImage: 'url(' + photo + ')' } : undefined}
-      />
-      <header>
-        <button
-          type="button"
-          className="logo"
-          aria-label="4 в ряд 3D · На главную"
-          title={
-            playing
-              ? '4 в ряд 3D'
-              : room?.status === 'waiting'
-                ? 'Закрыть комнату и вернуться на главную'
-                : 'На главную'
-          }
-          onClick={home}
-          disabled={playing || busy}
-        >
-          <Wordmark skin={skin} />
-        </button>
-        <nav>
-          <button className="float" onClick={() => open('rating')} aria-label="Рейтинг">
-            <TrophyIcon weight="fill" />
-            <span>Рейтинг</span>
-          </button>
-          <button className="float" onClick={() => open('guide')} aria-label="Как играть">
-            <BookOpenIcon weight="fill" />
-            <span>Как играть</span>
-          </button>
-          {ready && (!match || inChatRoom) && (
-            <Chat
-              user={user}
-              serverOffsetMs={serverOffsetMs}
-              room={room}
-              docked={docked}
-              dockTarget={dockTarget}
-              open={docked ? showDock : chatOpen}
-              toggle={docked ? (next) => setCollapsed(!next) : setChatOpen}
-              rematchNotice={
-                room?.rematch &&
-                room.rematch.by !== user?.id && (
-                  <button
-                    className="rematch-notice"
-                    type="button"
-                    onClick={() => {
-                      setChatOpen(false)
-                      customize(false)
-                      expand(false)
-                    }}
-                  >
-                    Соперник предлагает реванш →
-                  </button>
-                )
-              }
-              login={() => {
-                setChatOpen(false)
-                open('auth')
-              }}
-            />
-          )}
-        </nav>
-        <div className="actions">
+        className={'app' + (big ? ' expanded' : '')}
+        onPointerDown={() => {
+          if (sound) enableSound()
+        }}
+      >
+        <div
+          className={'scenery ' + (theme === 'custom' && !photo ? 'sky' : theme)}
+          style={theme === 'custom' && photo ? { backgroundImage: 'url(' + photo + ')' } : undefined}
+        />
+        <header>
           <button
-            aria-label={sound ? 'Выключить звук' : 'Включить звук'}
-            title={sound ? 'Выключить звук' : 'Включить звук'}
-            className="float round"
-            onClick={() => {
-              if (!sound) {
-                enableSound()
-                clickSound(false)
-              }
-              setSound(!sound)
-            }}
+            type="button"
+            className="logo"
+            aria-label="4 в ряд 3D · На главную"
+            title={
+              playing
+                ? '4 в ряд 3D'
+                : room?.status === 'waiting'
+                  ? 'Закрыть комнату и вернуться на главную'
+                  : 'На главную'
+            }
+            onClick={home}
+            disabled={playing || busy}
           >
-            {sound ? <SpeakerHighIcon weight="fill" /> : <SpeakerSlashIcon weight="fill" />}
+            <Wordmark skin={skin} />
           </button>
-          <button
-            className="float round"
-            aria-pressed={settings === 'edit'}
-            title="Оформление"
-            aria-label="Оформление"
-            onClick={() => customize(settings === 'edit' ? false : 'edit')}
-          >
-            <GearSixIcon weight="fill" />
-          </button>
-          <button
-            className="float account"
-            disabled={miniApp && !ready}
-            aria-label={user ? 'Мой профиль' : 'Войти'}
-            onClick={() => open(user ? 'profile' : 'auth')}
-          >
-            <UserIcon weight="fill" />
-            <span>{user?.name ?? 'Войти'}</span>
-          </button>
-        </div>
-      </header>
-      {showTournaments ? (
-        <Suspense
-          fallback={
-            <main>
-              <section className="panel">Открываем турниры…</section>
-            </main>
-          }
-        >
-          <Tournaments
-            code={page}
-            user={user}
-            active={competing}
-            busy={busy || !ready}
-            data={tournament.data}
-            error={tournament.error}
-            navigate={tournaments}
-            update={tournament.update}
-            watch={watch}
-            login={() => open('auth')}
-            notify={notify}
-          />
-        </Suspense>
-      ) : (
-        <main className={match && !settings ? 'in-game' : showDock ? 'with-chat' : ''}>
-          <aside>
-            {settings === 'looks' ? (
-              <Looks
-                skin={skin}
-                change={(v) => {
-                  setSkin(v)
-                  setTheme(looks[v].bg)
-                }}
-                edit={() => customize('edit')}
-                close={() => customize(false)}
-              />
-            ) : settings === 'edit' ? (
-              <Customize
-                skin={skin}
-                chooseSkin={() => customize('looks')}
-                model={model}
-                change={changeModel}
-                theme={theme}
-                setTheme={setTheme}
-                custom={photo}
-                upload={upload}
-                close={() => customize(false)}
-              />
-            ) : room?.status === 'waiting' ? (
-              <Waiting room={room} busy={busy} leave={leave} />
-            ) : match ? (
-              <Match
-                watching={watching}
-                notify={notify}
+          <nav>
+            <button className="float" onClick={() => open('rating')} aria-label="Рейтинг">
+              <TrophyIcon weight="fill" />
+              <span>Рейтинг</span>
+            </button>
+            <button className="float" onClick={() => open('guide')} aria-label="Как играть">
+              <BookOpenIcon weight="fill" />
+              <span>Как играть</span>
+            </button>
+            {ready && (!match || inChatRoom) && (
+              <Chat
+                user={user}
                 serverOffsetMs={serverOffsetMs}
                 room={room}
-                local={local}
-                myColor={myColor}
-                next={next}
-                moves={moves}
-                busy={busy}
-                quit={() => open('quit')}
-                reset={() => exitResult()}
-                stage={
-                  stage && tournament.data
-                    ? roundName(Math.ceil(Math.log2(tournament.data.size)), stage)
-                    : undefined
+                docked={docked}
+                dockTarget={dockTarget}
+                open={docked ? showDock : chatOpen}
+                toggle={docked ? (next) => setCollapsed(!next) : setChatOpen}
+                rematchNotice={
+                  room?.rematch &&
+                  room.rematch.by !== user?.id && (
+                    <button
+                      className="rematch-notice"
+                      type="button"
+                      onClick={() => {
+                        setChatOpen(false)
+                        customize(false)
+                        expand(false)
+                      }}
+                    >
+                      Соперник предлагает реванш →
+                    </button>
+                  )
                 }
-                rematch={rematch}
-                replay={() => {
-                  ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
-                  look('reset')
+                login={() => {
+                  setChatOpen(false)
+                  open('auth')
                 }}
-              />
-            ) : (
-              <Setup
-                timeControl={timeControl}
-                chooseMode={() => open('modes')}
-                {...{
-                  online,
-                  setOnline,
-                  level,
-                  setLevel,
-                  choice,
-                  setChoice,
-                  privateRoom,
-                  setPrivate,
-                  start,
-                }}
-                openRooms={() => open('rooms')}
-                openWatch={() => open('watch')}
-                tournaments={() => tournaments(competing || '')}
-                competing={!!competing}
-                busy={busy || !ready}
               />
             )}
-          </aside>
-          <div className="table">
-            <div className="stage">
-              <Board3D
-                skin={skin}
-                mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
-                board={board}
-                color={myColor}
-                model={model}
-                view={view}
-                line={match?.line ?? []}
-                lastCell={room?.lastCell ?? local?.moves.at(-1)}
-                onPlay={canPlay ? play : undefined}
-              />
-            </div>
-            <div className="tools">
-              {showSmallClocks && match ? (
-                <CompactClocks
+          </nav>
+          <div className="actions">
+            <button
+              aria-label={sound ? 'Выключить звук' : 'Включить звук'}
+              title={sound ? 'Выключить звук' : 'Включить звук'}
+              className="float round"
+              onClick={() => {
+                if (!sound) {
+                  enableSound()
+                  clickSound(false)
+                }
+                setSound(!sound)
+              }}
+            >
+              {sound ? <SpeakerHighIcon weight="fill" /> : <SpeakerSlashIcon weight="fill" />}
+            </button>
+            <button
+              className="float round"
+              aria-pressed={settings === 'edit'}
+              title="Оформление"
+              aria-label="Оформление"
+              onClick={() => customize(settings === 'edit' ? false : 'edit')}
+            >
+              <GearSixIcon weight="fill" />
+            </button>
+            <button
+              className="float account"
+              disabled={miniApp && !ready}
+              aria-label={user ? 'Мой профиль' : 'Войти'}
+              onClick={() => open(user ? 'profile' : 'auth')}
+            >
+              <UserIcon weight="fill" />
+              <span>{user?.name ?? 'Войти'}</span>
+            </button>
+          </div>
+        </header>
+        {showTournaments ? (
+          <Suspense
+            fallback={
+              <main>
+                <section className="panel">Открываем турниры…</section>
+              </main>
+            }
+          >
+            <Tournaments
+              code={page}
+              user={user}
+              active={competing}
+              busy={busy || !ready}
+              data={tournament.data}
+              error={tournament.error}
+              navigate={tournaments}
+              update={tournament.update}
+              watch={watch}
+              login={() => open('auth')}
+              notify={notify}
+            />
+          </Suspense>
+        ) : (
+          <main className={match && !settings ? 'in-game' : showDock ? 'with-chat' : ''}>
+            <aside>
+              {settings === 'looks' ? (
+                <Looks
+                  skin={skin}
+                  change={(v) => {
+                    setSkin(v)
+                    setTheme(looks[v].bg)
+                  }}
+                  edit={() => customize('edit')}
+                  close={() => customize(false)}
+                />
+              ) : settings === 'edit' ? (
+                <Customize
+                  skin={skin}
+                  chooseSkin={() => customize('looks')}
+                  model={model}
+                  change={changeModel}
+                  theme={theme}
+                  setTheme={setTheme}
+                  custom={photo}
+                  upload={upload}
+                  close={() => customize(false)}
+                />
+              ) : room?.status === 'waiting' ? (
+                <Waiting room={room} busy={busy} leave={leave} />
+              ) : match ? (
+                <Match
                   watching={watching}
-                  match={match}
+                  notify={notify}
+                  serverOffsetMs={serverOffsetMs}
+                  room={room}
+                  local={local}
                   myColor={myColor}
                   next={next}
-                  serverOffsetMs={serverOffsetMs}
+                  moves={moves}
+                  busy={busy}
+                  quit={() => open('quit')}
+                  reset={() => exitResult()}
+                  stage={
+                    stage && tournament.data
+                      ? matchName(Math.ceil(Math.log2(tournament.data.size)), stage)
+                      : undefined
+                  }
+                  place={tournament.data?.entries.find((entry) => entry.userId === user?.id)?.place}
+                  rematch={rematch}
+                  replay={() => {
+                    ai.begin(myColor, local?.level ?? level, local?.mode, local?.seconds)
+                    look('reset')
+                  }}
                 />
               ) : (
-                <span className="drag">
-                  {big && match ? (
-                    match.winner || room?.status === 'cancelled' ? (
-                      'Партия завершена'
-                    ) : room?.status === 'waiting' ? (
-                      'Ждём соперника'
-                    ) : watching ? (
-                      next === 'white' ? (
-                        'Ход белых'
+                <Setup
+                  timeControl={timeControl}
+                  chooseMode={() => open('modes')}
+                  {...{
+                    online,
+                    setOnline,
+                    level,
+                    setLevel,
+                    choice,
+                    setChoice,
+                    privateRoom,
+                    setPrivate,
+                    start,
+                  }}
+                  openRooms={() => open('rooms')}
+                  openWatch={() => open('watch')}
+                  tournaments={() => tournaments(competing || '')}
+                  competing={!!competing}
+                  busy={busy || !ready}
+                />
+              )}
+            </aside>
+            <div className="table">
+              <div className="stage">
+                <Board3D
+                  skin={skin}
+                  mode={room ? 4 : (local?.level ?? (online ? 4 : level))}
+                  board={board}
+                  color={myColor}
+                  model={model}
+                  view={view}
+                  line={match?.line ?? []}
+                  lastCell={room?.lastCell ?? local?.moves.at(-1)}
+                  onPlay={canPlay ? play : undefined}
+                />
+              </div>
+              <div className="tools">
+                {showSmallClocks && match ? (
+                  <CompactClocks
+                    watching={watching}
+                    match={match}
+                    myColor={myColor}
+                    next={next}
+                    serverOffsetMs={serverOffsetMs}
+                  />
+                ) : (
+                  <span className="drag">
+                    {big && match ? (
+                      match.winner || room?.status === 'cancelled' ? (
+                        'Партия завершена'
+                      ) : room?.status === 'waiting' ? (
+                        'Ждём соперника'
+                      ) : watching ? (
+                        next === 'white' ? (
+                          'Ход белых'
+                        ) : (
+                          'Ход чёрных'
+                        )
+                      ) : next === myColor ? (
+                        'Ваш ход'
                       ) : (
-                        'Ход чёрных'
+                        'Ход соперника'
                       )
-                    ) : next === myColor ? (
-                      'Ваш ход'
                     ) : (
-                      'Ход соперника'
-                    )
-                  ) : (
-                    <>
-                      <HandSwipeRightIcon weight="bold" />
-                      Вращайте поле
-                    </>
-                  )}
-                </span>
-              )}
-              {!big && !live && (
-                <button
-                  className="theme-toggle"
-                  aria-label="Темы"
-                  title="Темы"
-                  aria-pressed={settings === 'looks'}
-                  onClick={() => customize(settings === 'looks' ? false : 'looks')}
-                >
-                  <PaletteIcon weight="fill" />
-                  <span>Темы</span>
-                </button>
-              )}
-              <div>
-                <button
-                  aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
-                  title={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
-                  onClick={() => look(view.type === 'top' ? 'reset' : 'top')}
-                >
-                  {view.type === 'top' ? <CubeIcon weight="bold" /> : <GridNineIcon weight="fill" />}
-                </button>
-                <button
-                  aria-label="Сбросить ракурс"
-                  title="Сбросить ракурс"
-                  onClick={() => look('reset')}
-                >
-                  <ArrowCounterClockwiseIcon weight="bold" />
-                </button>
-                <button
-                  aria-label={big ? 'Свернуть' : 'Развернуть поле'}
-                  title={big ? 'Свернуть' : 'Развернуть поле'}
-                  onClick={() => expand(!big)}
-                >
-                  {big ? <ArrowsInIcon weight="bold" /> : <ArrowsOutIcon weight="bold" />}
-                </button>
-              </div>
-            </div>
-          </div>
-          {showDock && <div className="home-chat-slot" ref={setDockTarget} />}
-        </main>
-      )}
-      {modal && (
-        <Dialog.Root
-          open
-          onOpenChange={(opened) => {
-            if (!opened) close()
-          }}
-        >
-          <Dialog.Portal>
-            <Dialog.Overlay
-              className="veil"
-              onPointerDown={(e) => {
-                const rect = document.querySelector('.logo')?.getBoundingClientRect()
-                if (
-                  rect &&
-                  e.clientX >= rect.left &&
-                  e.clientX <= rect.right &&
-                  e.clientY >= rect.top &&
-                  e.clientY <= rect.bottom
-                )
-                  home()
-              }}
-            />
-            <Dialog.Content className={'dialog ' + modal} aria-describedby={undefined}>
-              <div className="row dialog-header">
-                <Dialog.Title>{titles[modal]}</Dialog.Title>
-                <Dialog.Close className="close" aria-label="Закрыть">
-                  <XIcon weight="bold" />
-                </Dialog.Close>
-              </div>
-              {modal === 'modes' && (
-                <ModePicker
-                  value={timeControl}
-                  apply={(value) => {
-                    setControl(value)
-                    close()
-                  }}
-                />
-              )}
-              {modal === 'auth' && (
-                <>
-                  {pending && (
-                    <p className="authNote">
-                      Чтобы {pending === 'create' ? 'создать комнату' : 'присоединиться к партии'},
-                      войдите или зарегистрируйтесь.
-                    </p>
-                  )}
-                  <Auth onSuccess={() => void me(true)} />
-                </>
-              )}
-              {modal === 'approve' && (
-                <Suspense fallback={<p role="status">Проверяем запрос на вход…</p>}>
-                  <TelegramApproval onClose={close} />
-                </Suspense>
-              )}
-              {modal === 'profile' && user && (
-                <Profile
-                  user={user}
-                  startLink={startLink}
-                  onChange={(updated) => {
-                    if (updated.id !== user.id && room && !watching) {
-                      setRoom(null)
-                      setChatOpen(false)
-                      expand(false)
-                    }
-                    setUser(updated)
-                  }}
-                  onAdmin={() => open('admin')}
-                  onLogout={() => void request('/api/logout', {}).then(signedOut).catch(showError)}
-                />
-              )}
-              {modal === 'admin' && user?.admin && <Admin />}
-              {modal === 'rating' && <Leaderboard user={user} />}
-              {modal === 'guide' && <Guide close={close} />}
-              {modal === 'watch' && <WatchList watch={watch} busy={busy} />}
-              {modal === 'rooms' && (
-                <RoomFinder initial={inviteCode} join={(code) => void enter(code)} busy={busy} />
-              )}
-              {modal === 'quit' && (
-                <div className="stack">
-                  <p>
-                    {room
-                      ? 'Если сдаться, вам засчитают поражение и пересчитают рейтинг Elo.'
-                      : 'Партия с ботом не влияет на рейтинг. Вернуться к ней после выхода не получится.'}
-                  </p>
-                  <button className="primary" onClick={close}>
-                    Продолжить игру
+                      <>
+                        <HandSwipeRightIcon weight="bold" />
+                        Вращайте поле
+                      </>
+                    )}
+                  </span>
+                )}
+                {!big && !live && (
+                  <button
+                    className="theme-toggle"
+                    aria-label="Темы"
+                    title="Темы"
+                    aria-pressed={settings === 'looks'}
+                    onClick={() => customize(settings === 'looks' ? false : 'looks')}
+                  >
+                    <PaletteIcon weight="fill" />
+                    <span>Темы</span>
                   </button>
-                  <button className="danger" disabled={busy} onClick={leave}>
-                    {room ? 'Сдаться' : 'Завершить игру'}
+                )}
+                <div>
+                  <button
+                    aria-label={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
+                    title={view.type === 'top' ? 'Вид в 3D' : 'Вид сверху'}
+                    onClick={() => look(view.type === 'top' ? 'reset' : 'top')}
+                  >
+                    {view.type === 'top' ? <CubeIcon weight="bold" /> : <GridNineIcon weight="fill" />}
+                  </button>
+                  <button
+                    aria-label="Сбросить ракурс"
+                    title="Сбросить ракурс"
+                    onClick={() => look('reset')}
+                  >
+                    <ArrowCounterClockwiseIcon weight="bold" />
+                  </button>
+                  <button
+                    aria-label={big ? 'Свернуть' : 'Развернуть поле'}
+                    title={big ? 'Свернуть' : 'Развернуть поле'}
+                    onClick={() => expand(!big)}
+                  >
+                    {big ? <ArrowsInIcon weight="bold" /> : <ArrowsOutIcon weight="bold" />}
                   </button>
                 </div>
-              )}
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      )}
-      {(notice || offline) && (
-        <div role="alert" className="toast">
-          {notice || 'Восстанавливаем соединение…'}
-        </div>
-      )}
-    </div>
+              </div>
+            </div>
+            {showDock && <div className="home-chat-slot" ref={setDockTarget} />}
+          </main>
+        )}
+        {modal && (
+          <Dialog.Root
+            open
+            onOpenChange={(opened) => {
+              if (!opened) close()
+            }}
+          >
+            <Dialog.Portal>
+              <Dialog.Overlay
+                className="veil"
+                onPointerDown={(e) => {
+                  const rect = document.querySelector('.logo')?.getBoundingClientRect()
+                  if (
+                    rect &&
+                    e.clientX >= rect.left &&
+                    e.clientX <= rect.right &&
+                    e.clientY >= rect.top &&
+                    e.clientY <= rect.bottom
+                  )
+                    home()
+                }}
+              />
+              <Dialog.Content
+                className={
+                  'dialog ' + (profile ? 'player-view' + (profile.replay ? ' game-view' : '') : modal)
+                }
+                aria-describedby={undefined}
+              >
+                <div className="row dialog-header">
+                  {profile && (profile.replay || profiles.length > 1 || returnTo) && (
+                    <button className="close" aria-label="Назад" onClick={backProfile}>
+                      <ArrowLeftIcon weight="bold" />
+                    </button>
+                  )}
+                  <Dialog.Title>{profile?.replay ? 'Просмотр партии' : titles[modal]}</Dialog.Title>
+                  <Dialog.Close className="close" aria-label="Закрыть">
+                    <XIcon weight="bold" />
+                  </Dialog.Close>
+                </div>
+                {profile && (
+                  <Suspense fallback={<p role="status">Загрузка…</p>}>
+                    {playing && match?.mode !== 'classic' && (
+                      <div className="view-live">
+                        <span>Ваша партия идёт</span>
+                        <CompactClocks
+                          match={match!}
+                          myColor={myColor}
+                          next={next}
+                          serverOffsetMs={serverOffsetMs}
+                        />
+                      </div>
+                    )}
+                    {ready && (
+                      <PlayerPanel
+                        key={profile.id}
+                        profile={profile}
+                        update={updateProfile}
+                        viewerId={user?.id}
+                        model={model}
+                        skin={skin}
+                        browse={!match && !busy ? tournaments : undefined}
+                        notify={notify}
+                      />
+                    )}
+                  </Suspense>
+                )}
+                {modal === 'modes' && (
+                  <ModePicker
+                    value={timeControl}
+                    apply={(value) => {
+                      setControl(value)
+                      close()
+                    }}
+                  />
+                )}
+                {modal === 'auth' && (
+                  <>
+                    {pending && (
+                      <p className="authNote">
+                        Чтобы {pending === 'create' ? 'создать комнату' : 'присоединиться к партии'},
+                        войдите или зарегистрируйтесь.
+                      </p>
+                    )}
+                    <Auth onSuccess={() => void me(true)} />
+                  </>
+                )}
+                {modal === 'approve' && (
+                  <Suspense fallback={<p role="status">Проверяем запрос на вход…</p>}>
+                    <TelegramApproval onClose={close} />
+                  </Suspense>
+                )}
+                {modal === 'profile' && user && (
+                  <Profile
+                    user={user}
+                    startLink={startLink}
+                    onChange={(updated) => {
+                      if (updated.id !== user.id && room && !watching) {
+                        setRoom(null)
+                        setChatOpen(false)
+                        expand(false)
+                      }
+                      setUser(updated)
+                    }}
+                    onAdmin={() => open('admin')}
+                    onLogout={() => void request('/api/logout', {}).then(signedOut).catch(showError)}
+                  />
+                )}
+                {modal === 'admin' && user?.admin && <Admin />}
+                {modal === 'rating' && <Leaderboard user={user} />}
+                {modal === 'guide' && <Guide close={close} />}
+                {modal === 'watch' && <WatchList watch={watch} busy={busy} />}
+                {modal === 'rooms' && (
+                  <RoomFinder initial={inviteCode} join={(code) => void enter(code)} busy={busy} />
+                )}
+                {modal === 'quit' && (
+                  <div className="stack">
+                    <p>
+                      {room
+                        ? 'Если сдаться, вам засчитают поражение и пересчитают рейтинг Elo.'
+                        : 'Партия с ботом не влияет на рейтинг. Вернуться к ней после выхода не получится.'}
+                    </p>
+                    <button className="primary" onClick={close}>
+                      Продолжить игру
+                    </button>
+                    <button className="danger" disabled={busy} onClick={leave}>
+                      {room ? 'Сдаться' : 'Завершить игру'}
+                    </button>
+                  </div>
+                )}
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+        {(notice || offline) && (
+          <div role="alert" className="toast">
+            {notice || 'Восстанавливаем соединение…'}
+          </div>
+        )}
+      </div>
+    </PlayerNavigation.Provider>
   )
 }
 

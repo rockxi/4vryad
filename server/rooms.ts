@@ -222,7 +222,10 @@ async function move(
     throw err
   }
   await db.query(
-    'UPDATE rooms SET board=$1, line=$2, moves=moves+1, last_cell=$3, clock=$5 WHERE code=$4',
+    `UPDATE rooms SET board=$1, line=$2, moves=moves+1, last_cell=$3, clock=$5,
+       move_log=CASE WHEN moves=0 THEN ARRAY[$3::integer]
+                     WHEN cardinality(move_log)=moves THEN array_append(move_log,$3::integer) END
+     WHERE code=$4`,
     [
       JSON.stringify(next.board),
       JSON.stringify(next.line),
@@ -253,7 +256,7 @@ async function leave(db: PoolClient, code: string, id: string, expectedStatus: u
 }
 
 async function nextRound(db: PoolClient, room: Room) {
-  const fields = `code, round, host_color, board, moves, last_cell, clock, winner, line,
+  const fields = `code, round, host_color, board, moves, move_log, last_cell, clock, winner, line,
                   reason, host_delta, created_at, finished_at`
   await db.query(`INSERT INTO room_rounds(${fields}) SELECT ${fields} FROM rooms WHERE code=$1`, [
     room.code,
@@ -261,7 +264,7 @@ async function nextRound(db: PoolClient, room: Room) {
   await db.query('DELETE FROM unseen_timeout WHERE user_id IN ($1,$2)', [room.host.id, room.guest!.id])
   const started = await db.query(
     `UPDATE rooms SET round=round+1, status='playing', host_color=$2, board=$3, clock=$4,
-       moves=0, last_cell=NULL, winner=NULL, line='[]', reason=NULL, host_delta=0,
+       moves=0, move_log='{}', last_cell=NULL, winner=NULL, line='[]', reason=NULL, host_delta=0,
        created_at=clock_timestamp(), finished_at=NULL, rematch_open=false,
        rematch_id=NULL, rematch_by=NULL, rematch_expires_at=NULL
      WHERE code=$1 AND rematch_expires_at > clock_timestamp()`,

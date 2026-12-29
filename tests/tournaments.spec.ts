@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
-import type { Api, Room } from '../shared/api'
+import type { Api, Room, Tournament, TournamentMatch } from '../shared/api'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 const button = (area: Page | Locator, name: string) => area.getByRole('button', { name, exact: true })
@@ -100,12 +100,20 @@ test('a four-player tournament from mobile invitation through spectating to the 
         await host.goto('/')
         await button(host, 'Турниры').click()
         await host.getByLabel('Название турнира').fill(title)
+        await button(host, 'На выбывание').click()
         const creation = host.waitForResponse(
           (r) => r.url().endsWith('/api/tournaments') && r.request().method() === 'POST',
         )
         await button(host, 'Создать турнир').click()
         const { tournament }: Api['POST /api/tournaments'] = await (await creation).json()
-        expect(tournament).toMatchObject({ name: title, size: 4, count: 1, mode: 'blitz', seconds: 180 })
+        expect(tournament).toMatchObject({
+          name: title,
+          size: 4,
+          count: 1,
+          mode: 'blitz',
+          seconds: 180,
+          format: 'classic',
+        })
         await expect(host).toHaveURL(new RegExp('tournament=' + tournament.code))
         await expect(host.getByRole('heading', { name: title })).toBeVisible()
         await checkLayout(host)
@@ -258,6 +266,7 @@ test('create a seven-seat tournament by touch, find by code and confirm cancella
     await tap(button(page, 'Турниры'))
     await tap(button(page, 'Создать'))
     await page.getByLabel('Название турнира').fill('Кубок выходного дня')
+    await expect(button(page, 'За все места')).toHaveAttribute('aria-pressed', 'true')
     await tap(button(page, '16'))
     await expect(button(page, 'На одного больше')).toBeDisabled()
     await tap(button(page, '8'))
@@ -275,6 +284,9 @@ test('create a seven-seat tournament by touch, find by code and confirm cancella
     await tap(page.getByText('Схема турнира', { exact: true }))
     await expect(page.getByText('Без игры', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: /Смотреть/ })).toHaveCount(0)
+    await tap(button(page, 'За места'))
+    await expect(page.getByText('За 5-е место')).toBeVisible()
+    await expect(page.getByText('За серебро', { exact: true })).toBeVisible()
     await checkLayout(page)
     const code = new URL(page.url()).searchParams.get('tournament')!
     await tap(button(page, 'Все турниры'))
@@ -292,6 +304,133 @@ test('create a seven-seat tournament by touch, find by code and confirm cancella
   } finally {
     await page.close()
     expect.soft((await request.delete('/api/admin/users/' + owner)).ok()).toBe(true)
+    await request.post('/api/logout', { data: {} })
+  }
+})
+
+test('quarterfinal losers keep playing, spectate the medal games and find every final place', async ({
+  browser,
+  request,
+  playwright,
+  baseURL,
+}) => {
+  await adminLogin(request, baseURL)
+  const phone = await browser.newPage({
+    baseURL,
+    isMobile: true,
+    hasTouch: true,
+    reducedMotion: 'reduce',
+    viewport: { width: 375, height: 812 },
+  })
+  const clients = new Map<string, APIRequestContext>()
+  const errors: string[] = []
+  phone.on('pageerror', (e) => errors.push(e.message))
+  const hostName = 'Капитан ' + randomUUID().slice(0, 6)
+  try {
+    const host = await register(phone.request, hostName)
+    clients.set(host, phone.request)
+    await phone.goto('/')
+    await tap(button(phone, 'Турниры'))
+    await tap(button(phone, 'Создать'))
+    await tap(button(phone, '8'))
+    await tap(button(phone, 'Создать турнир'))
+    await expect(phone.getByText('1 из 8')).toBeVisible()
+    const path = '/api/tournaments/' + new URL(phone.url()).searchParams.get('tournament')
+    const state = async (): Promise<Tournament> => (await (await request.get(path)).json()).tournament
+    for (const name of [
+      'Мария',
+      'Данил',
+      'Андрей',
+      'Алиса',
+      'Владимир',
+      'Денис',
+      'Длинноедлинноеимяигрока',
+    ]) {
+      const client = await playwright.request.newContext({ baseURL })
+      clients.set(await register(client, name), client)
+      expect((await client.post(path + '/join', { data: {} })).ok()).toBe(true)
+    }
+
+    const opening = await state()
+    expect(opening.format).toBe('places')
+    const seats = new Map(opening.entries.map((e) => [e.id, e.userId!]))
+    // Lose the quarterfinal and the next game, then win the game for seventh.
+    async function play(matches: TournamentMatch[], hostWins = false) {
+      expect(matches.length).toBeGreaterThan(0)
+      for (const m of matches) {
+        expect(m.status).toBe('playing')
+        const a = seats.get(m.a!)!,
+          b = seats.get(m.b!)!
+        const loser = (a === host) !== hostWins ? a : b
+        const res = await clients
+          .get(loser)!
+          .post('/api/rooms/' + m.room + '/leave', { data: { status: 'playing', round: 1 } })
+        expect(res.ok()).toBe(true)
+      }
+    }
+    const round = phone.locator('.cup-round-label')
+    await expect(round).toContainText('¼ финала')
+    await play(opening.matches.filter((m) => m.status === 'playing'))
+    await expect(round).toContainText('За 5–8-е места')
+    await play((await state()).matches.filter((m) => m.kind === 'placement' && m.stage === 1))
+    await expect(round).toContainText('За 7-е место')
+    await play(
+      (await state()).matches.filter((m) => m.kind === 'placement' && m.stage === 2),
+      true,
+    )
+    await expect(phone.getByRole('heading', { name: 'Вы победили!' })).toBeVisible()
+    await tap(button(phone, 'К сетке турнира'))
+    await expect(phone.getByText('Ваше место — 7 из 8')).toBeVisible()
+    await tap(button(phone, 'Таблица'))
+    const standings = phone.getByRole('table', { name: 'Места участников' })
+    await expect(standings.getByRole('row').filter({ hasText: hostName })).toContainText('Вы')
+    await play((await state()).matches.filter((m) => m.kind === 'main' && m.stage === 2))
+    await tap(phone.getByRole('button', { name: /^За места/ }))
+    await checkLayout(phone)
+    const medals = phone.getByRole('region', { name: 'Серебро и бронза' })
+    await tap(medals.getByRole('button', { name: /^Смотреть/ }))
+    await expect(phone.getByText('Режим наблюдателя')).toBeVisible()
+    await expect(round).toContainText('За пьедестал')
+    const semis = await state()
+    await play(semis.matches.filter((m) => m.kind === 'main' && m.stage === 3))
+    await play(semis.matches.filter((m) => m.kind === 'podium'))
+    await tap(button(phone, 'К сетке турнира'))
+    await tap(phone.getByRole('button', { name: /^За места/ }))
+    const silver = (await state()).matches.find((m) => m.kind === 'silver')!
+    await expect(medals.getByRole('button', { name: /^Смотреть/ })).toHaveAccessibleName(
+      'Смотреть ' +
+        [silver.a, silver.b].map((id) => opening.entries.find((e) => e.id === id)!.name).join(' — '),
+    )
+    await play([silver])
+    const podium = phone.getByRole('group', { name: 'Пьедестал' })
+    await expect(podium).toBeVisible()
+    const result = await state()
+    expect(result.status).toBe('finished')
+    for (const [i, p] of result.entries.sort((a, b) => a.place! - b.place!).entries()) {
+      expect(p.place).toBe(i + 1)
+      await expect(standings.getByRole('row').nth(i + 1)).toContainText(p.name)
+      if (i < 3) await expect(podium).toContainText(p.name)
+    }
+    await expect(phone.getByText('Ваше место — 7 из 8')).toBeVisible()
+    for (const [width, height] of [
+      [320, 568],
+      [720, 720],
+      [1280, 800],
+    ]) {
+      await phone.setViewportSize({ width, height })
+      await checkLayout(phone)
+    }
+    await tap(button(standings, 'Профиль игрока ' + hostName))
+    await expect(
+      phone.getByRole('dialog', { name: 'Профиль игрока' }).getByRole('heading', { name: hostName }),
+    ).toBeVisible()
+    expect(errors).toEqual([])
+  } finally {
+    for (const [id, client] of clients) {
+      if (client !== phone.request) await client.dispose()
+      expect.soft((await request.delete('/api/admin/users/' + id)).ok()).toBe(true)
+    }
+    await phone.close()
     await request.post('/api/logout', { data: {} })
   }
 })

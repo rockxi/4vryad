@@ -18,13 +18,14 @@ import {
   TrophyIcon,
   UsersIcon,
 } from '@phosphor-icons/react'
-import type { Api, Tournament, TournamentSummary, User } from '../shared/api'
+import type { Api, Tournament, TournamentFormat, TournamentSummary, User } from '../shared/api'
 import { limits } from '../shared/clock'
 import { request } from './api'
 import { modeText } from './Modes'
 import { miniApp } from './telegram'
 import { entrant, participant } from './useTournament'
 import { Bracket, Cup } from './Bracket'
+import { PlayerLink } from './PlayerLink'
 import './tournaments.css'
 
 type Props = {
@@ -40,7 +41,14 @@ type Props = {
   login: () => void
   notify: (text: string) => void
 }
-type Creation = { name: string; size: number; mode: 'blitz' | 'timed'; seconds: number }
+const formats = { places: 'За все места', classic: 'На выбывание' }
+type Creation = {
+  name: string
+  size: number
+  format: TournamentFormat
+  mode: 'blitz' | 'timed'
+  seconds: number
+}
 
 function Create({
   submit,
@@ -52,6 +60,7 @@ function Create({
   user: User | null
 }) {
   const [size, setSize] = useState(4)
+  const [format, setFormat] = useState<TournamentFormat>('places')
   const [name, setName] = useState('')
   const [mode, setMode] = useState<'blitz' | 'timed'>('blitz')
   const [seconds, setSeconds] = useState(180)
@@ -64,7 +73,7 @@ function Create({
       onSubmit={(e) => {
         e.preventDefault()
         if (name.trim() && [...name.trim()].length < 2) return
-        submit({ name: name.trim() || fallback, size, mode, seconds })
+        submit({ name: name.trim() || fallback, size, format, mode, seconds })
       }}
     >
       <h2>Новый турнир</h2>
@@ -115,9 +124,24 @@ function Create({
             </button>
           ))}
         </div>
+        {!!byes && (
+          <small className="muted" aria-live="polite">
+            Начнут со второго раунда по жребию — {byes} из {size}.
+          </small>
+        )}
+      </div>
+      <div className="field">
+        <div className="segments cup-format" role="group" aria-label="Формат турнира">
+          {(['places', 'classic'] as const).map((key) => (
+            <button key={key} type="button" aria-pressed={format === key} onClick={() => setFormat(key)}>
+              {formats[key]}
+            </button>
+          ))}
+        </div>
         <small className="muted" aria-live="polite">
-          {rounds} раунда на выбывание
-          {byes ? '. Сразу во втором раунде по жребию — ' + byes + ' из ' + size + '.' : ''}
+          {format === 'places'
+            ? 'Проигравшие борются за другие места.'
+            : 'После поражения игрок выбывает.'}
         </small>
       </div>
       <div className="field">
@@ -157,9 +181,7 @@ function Create({
           ))}
         </div>
       </div>
-      <small className="muted">
-        Открытый турнир с рейтингом Elo. Игра начнётся, когда соберутся все участники.
-      </small>
+      <small className="muted">Открытый турнир с Elo. Старт при полном наборе.</small>
       <button className="start" disabled={busy}>
         <PlusIcon weight="bold" />
         Создать турнир
@@ -271,7 +293,9 @@ function Directory({ navigate, active }: Pick<Props, 'navigate' | 'active'>) {
               </span>
               <span className="cup-item-label">
                 <b>{t.name}</b>
-                <small>{t.champion ? 'Победитель · ' + t.champion : modeText(t)}</small>
+                <small>
+                  {formats[t.format]} · {t.champion ? 'Победитель · ' + t.champion : modeText(t)}
+                </small>
               </span>
               <span className="cup-count">
                 {active === t.code
@@ -290,7 +314,7 @@ function Directory({ navigate, active }: Pick<Props, 'navigate' | 'active'>) {
       <div className="cup-info">
         <TreeStructureIcon weight="bold" />
         <span>
-          Победитель пары проходит дальше. При ничьей игроки меняются цветами и играют ещё раз.
+          При ничьей игроки меняются цветами и играют ещё раз. За любой партией можно наблюдать.
         </span>
       </div>
     </section>
@@ -358,7 +382,7 @@ function Signups({ t, user }: { t: Tournament; user: User | null }) {
             >
               <span>{p ? p.name.slice(0, 1).toUpperCase() : i + 1}</span>
               <b title={p?.name}>
-                {p?.name ?? 'Свободно'}
+                {p ? <PlayerLink id={p.userId} name={p.name} /> : 'Свободно'}
                 {p && p.userId === user?.id && ' (вы)'}
               </b>
               {p &&
@@ -390,6 +414,7 @@ function Competition({
   const live = t.matches.filter((m) => m.status === 'playing').length
   const entry = participant(t, user?.id)
   const mine = entrant(t, user?.id)
+  const places = t.format === 'places'
   const waiting = t.status === 'waiting'
   const cancel = waiting && !!mine && user?.id === t.ownerId
   const remaining = t.size - t.count
@@ -405,7 +430,8 @@ function Competition({
         <div>
           <h1>{t.name}</h1>
           <p className="muted">
-            {modeText(t)} · {t.size} {t.size === 3 || t.size === 4 ? 'игрока' : 'игроков'} · Elo
+            {formats[t.format]} · {modeText(t)} · {t.size}{' '}
+            {t.size === 3 || t.size === 4 ? 'игрока' : 'игроков'} · Elo
           </p>
         </div>
         {t.status !== 'cancelled' && <Invite code={t.code} notify={notify} />}
@@ -419,13 +445,15 @@ function Competition({
       ) : (
         <>
           {t.status === 'finished' ? (
-            <div className="champion">
-              <Cup />
-              <div>
-                <small>Победитель турнира</small>
-                <h2>{t.champion}</h2>
+            !places && (
+              <div className="champion">
+                <Cup />
+                <div>
+                  <small>Победитель турнира</small>
+                  <h2>{t.champion}</h2>
+                </div>
               </div>
-            </div>
+            )
           ) : (
             <div className="cup-callout">
               <div aria-live="polite">
@@ -436,9 +464,11 @@ function Competition({
                       : 'Идёт набор'
                     : mine
                       ? 'Ждём вашего соперника'
-                      : entry
-                        ? 'Вы завершили участие'
-                        : 'Турнир идёт'}
+                      : places && entry?.place
+                        ? 'Ваше место — ' + entry.place + ' из ' + t.size
+                        : entry
+                          ? 'Вы завершили участие'
+                          : 'Турнир идёт'}
                 </h3>
                 <p>
                   {waiting
@@ -450,7 +480,9 @@ function Competition({
                         : 'Жеребьёвка и старт сразу после заполнения мест.')
                     : mine
                       ? 'Смотрите другие встречи. Ваша партия откроется автоматически.'
-                      : 'Выберите пару, чтобы смотреть игру.'}
+                      : t.champion
+                        ? 'Победитель — ' + t.champion + '. Остальные места ещё разыгрываются.'
+                        : 'Выберите пару, чтобы смотреть игру.'}
                 </p>
               </div>
               {!!live && (
@@ -491,17 +523,18 @@ function Competition({
               <details className="cup-preview">
                 <summary>Схема турнира</summary>
                 <p className="muted">
-                  Места определит жеребьёвка.{' '}
-                  {Number.isInteger(Math.log2(t.size))
-                    ? 'Победитель каждой пары проходит дальше.'
-                    : 'Часть игроков начнёт со второго раунда.'}{' '}
-                  Все партии открыты для просмотра.
+                  Жеребьёвка определит пары.{' '}
+                  {!Number.isInteger(Math.log2(t.size)) && 'Часть игроков начнёт со второго раунда. '}
+                  {places
+                    ? 'Победитель финала получает золото. За серебро и остальные места пройдут отдельные встречи.'
+                    : 'Проигравший выбывает из турнира.'}
                 </p>
                 <Bracket tournament={t} watch={watch} busy />
               </details>
             </>
           ) : (
             <Bracket
+              key={t.status}
               tournament={t}
               userId={user?.id}
               watch={watch}
