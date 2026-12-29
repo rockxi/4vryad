@@ -69,7 +69,11 @@ export function PlayerClock({ match, next, color, serverOffsetMs = 0 }: ClockPro
   )
 }
 
-export function CompactClocks({ myColor, ...props }: ClockProps & { myColor: Color }) {
+export function CompactClocks({
+  myColor,
+  watching,
+  ...props
+}: ClockProps & { myColor: Color; watching?: boolean }) {
   const { match, next } = props
   if (match.mode === 'classic' || match.winner || ('status' in match && match.status !== 'playing'))
     return null
@@ -79,7 +83,15 @@ export function CompactClocks({ myColor, ...props }: ClockProps & { myColor: Col
         <span className={'compact-clock' + (color === next ? ' current' : '')} key={color}>
           <i aria-hidden="true" className={'chip ' + color} />
           <span className="compact-name">
-            {color === myColor ? 'Вы' : 'level' in match ? 'Бот' : 'Соперник'}
+            {watching
+              ? color === 'white'
+                ? 'Белые'
+                : 'Чёрные'
+              : color === myColor
+                ? 'Вы'
+                : 'level' in match
+                  ? 'Бот'
+                  : 'Соперник'}
           </span>
           <PlayerClock {...props} color={color} />
         </span>

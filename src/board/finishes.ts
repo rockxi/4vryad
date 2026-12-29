@@ -77,6 +77,7 @@ const toy = `
 
 export const finishes: Record<Skin, string> = {
   classic: '',
+  clean: '',
   nordic: wood,
   construct: print,
   cyber: neon,

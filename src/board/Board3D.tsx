@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Board, Color, Point } from '../../shared/game.ts'
 import { palette, type ChipModel } from './geometry.ts'
-import { type Skin, boardStyles } from './skins.ts'
+import { type Skin, boardStyles, isClassic } from './skins.ts'
 import { createScene } from './scene.ts'
 import './board.css'
 
@@ -21,7 +21,7 @@ export type Board3DProps = {
 }
 
 function FlatBoard({ board, onPlay, line, lastCell, model, skin = 'classic' }: Board3DProps) {
-  const colors = skin === 'classic' ? palette : boardStyles[skin].palette
+  const colors = isClassic(skin) ? palette : boardStyles[skin].palette
   return (
     <div className="flat-board" data-board={skin} aria-label="Игровое поле, вид сверху">
       <div>
@@ -98,7 +98,10 @@ export default function Board3D(props: Board3DProps) {
       ref={canvas}
       className="board-scene"
       tabIndex={props.onPlay ? 0 : -1}
-      aria-label="Игровое поле 5 на 5. Потяните, чтобы повернуть. Для хода нажмите на ячейку или выберите её стрелками и нажмите Enter."
+      aria-label={
+        'Игровое поле 5 на 5. Потяните, чтобы повернуть.' +
+        (props.onPlay ? ' Для хода нажмите на ячейку или выберите её стрелками и нажмите Enter.' : '')
+      }
     />
   )
 }

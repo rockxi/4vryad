@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS rooms (
 CREATE INDEX IF NOT EXISTS rooms_host ON rooms (host_id);
 CREATE INDEX IF NOT EXISTS rooms_guest ON rooms (guest_id);
 CREATE INDEX IF NOT EXISTS rooms_open ON rooms (created_at DESC) WHERE status = 'waiting' AND NOT is_private;
-
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+CREATE INDEX IF NOT EXISTS rooms_live ON rooms(created_at DESC, code) WHERE status='playing' AND NOT is_private;
 
 -- Older installations have only untimed rooms. Add clocks without restarting
 -- those matches and replace the original, automatically named reason check.
@@ -92,3 +93,34 @@ CREATE TABLE IF NOT EXISTS unseen_timeout (
   user_id uuid PRIMARY KEY REFERENCES users ON DELETE CASCADE,
   code text NOT NULL REFERENCES rooms ON DELETE CASCADE
 );
+
+-- A NULL room belongs only to the public feed. User deletion must never
+-- move room messages to that feed, so both foreign keys cascade.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  room_code text REFERENCES rooms ON DELETE CASCADE,
+  author_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  text text NOT NULL CHECK (char_length(text) BETWEEN 1 AND 500),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS chat_recent ON chat_messages(room_code, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS chat_expiration ON chat_messages(created_at);
+CREATE INDEX IF NOT EXISTS chat_author ON chat_messages(author_id);
+
+-- Keep the selected name so @mentions still match their original text
+-- after renames. Remove the link if the target account is deleted.
+CREATE TABLE IF NOT EXISTS chat_mentions (
+  message_id uuid NOT NULL REFERENCES chat_messages ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  name text NOT NULL,
+  position smallint NOT NULL CHECK (position BETWEEN 1 AND 5),
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS chat_mentioned_user ON chat_mentions(user_id);
+
+-- Support Russian text even in clusters initialized with LC_CTYPE=C.
+CREATE OR REPLACE FUNCTION chat_name_key(text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT lower(translate($1, 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ', 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'))
+$$;
+CREATE INDEX IF NOT EXISTS users_chat_name ON users(chat_name_key(name)) WHERE status='active';

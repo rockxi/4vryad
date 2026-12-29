@@ -8,9 +8,11 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { bootstrapAdmin } from '../server/accounts.ts'
 import { createApp } from '../server/app.ts'
+import { purgeChat } from '../server/chat.ts'
 import { expireRooms } from '../server/rooms.ts'
 import { migrate } from '../server/db.ts'
 import type { Player, Room } from '../shared/api.ts'
+import { findMentions, type ChatMessage, type ChatPlayer } from '../shared/chat.ts'
 
 const enabled =
   process.getuid?.() !== 0 &&
@@ -819,4 +821,259 @@ test('API with a fresh, private PostgreSQL cluster', { skip }, async (t) => {
       assert.equal(response.status, n > 60 ? 429 : 401)
     }
   })
+
+  async function chatPlayer(alias: string, name = alias) {
+    const request = browser(telegramUrl)
+    const credentials = { ...signup(alias), name }
+    const { user } = await request('/register', credentials)
+    return { request, user, credentials }
+  }
+  const feed = async (request = anon, path = '/chat'): Promise<ChatMessage[]> =>
+    (await request(path)).messages
+
+  await t.test(
+    'public chat accepts only validated messages and exposes public player fields',
+    async () => {
+      assert.deepEqual(await feed(), [])
+      await anon('/chat', { text: 'Тест' }, 401)
+      await anon('/chat/players?q=Al', undefined, 401)
+      const { request, user } = await chatPlayer('ChatPublic')
+      for (const invalid of [
+        {},
+        { text: 123 },
+        { text: '  ' },
+        { text: '\u200b' },
+        { text: 'а\0б' },
+        { text: 'я'.repeat(501) },
+        { text: 'тест', mentions: null },
+        { text: 'тест', mentions: Array(6).fill({ id: user.id, name: user.name }) },
+        { text: 'подмена', author: adminUser },
+        { text: 'личное', roomCode: 'ABC123' },
+      ])
+        await request('/chat', invalid, 400)
+      await request('/chat/players?q=x&q=y', undefined, 400)
+      const text = 'т'.repeat(499) + '🤝'
+      const { message } = await request('/chat', { text: '  ' + text + '  ' })
+      assert.ok(Date.parse(message.createdAt))
+      assert.deepEqual(message, {
+        id: message.id,
+        text,
+        author: { id: user.id, name: user.name, rating: user.rating },
+        mentions: [],
+        createdAt: message.createdAt,
+      })
+      assert.deepEqual(await feed(), [message])
+    },
+  )
+
+  await t.test(
+    'mentions use active IDs, handle duplicate names and preserve the selected name after rename',
+    async () => {
+      const { request } = await chatPlayer('ChatAuthor')
+      const first = await chatPlayer('ChatFirst', 'Два Имени')
+      const second = await chatPlayer('ChatSecond', 'Два Имени')
+      const other = await chatPlayer('ChatThird', 'Игрок Ёж')
+      const choices: ChatPlayer[] = (await request('/chat/players?q=' + encodeURIComponent('два им')))
+        .players
+      assert.deepEqual(choices.map((p) => p.id).sort(), [first.user.id, second.user.id].sort())
+      for (const player of choices)
+        assert.deepEqual(Object.keys(player).sort(), ['id', 'name', 'rating'])
+      const a = { id: first.user.id, name: first.user.name }
+      const b = { id: second.user.id, name: second.user.name }
+      const c = { id: other.user.id, name: other.user.name }
+      const text = '🐱 @Два Имени, привет! @игрок ёж?'
+      const auto = (await request('/chat', { text })).message
+      assert.deepEqual(auto.mentions, [c])
+      const chosen = (await request('/chat', { text, mentions: [b] })).message
+      assert.deepEqual(chosen.mentions, [b, c])
+      assert.deepEqual(
+        findMentions(text, chosen.mentions).map((m) => text.slice(m.start, m.end)),
+        ['@Два Имени', '@игрок ёж'],
+      )
+      const two = (await request('/chat', { text: '@Два Имени @Два Имени', mentions: [b, a] })).message
+      assert.deepEqual(two.mentions, [b, a])
+      assert.deepEqual(
+        (await request('/chat', { text: 'mail@Игрок Ёж, @Игрок Ёжик' })).message.mentions,
+        [],
+      )
+      for (const mentions of [
+        [a, b],
+        [{ id: adminUser.id, name: a.name }],
+        [null],
+        [{ id: a.id, name: c.name }],
+      ])
+        await request('/chat', { text, mentions }, 400)
+      await request('/chat', { text: 'без упоминаний', mentions: [a] }, 400)
+      const path = '/admin/users/' + first.user.id
+      await root(path, { status: 'inactive' }, 200, 'PATCH')
+      await request('/chat', { text, mentions: [a] }, 400)
+      assert.equal((await request('/chat/players?q=' + encodeURIComponent('два им'))).players.length, 1)
+      await second.request('/profile', { name: 'Новое имя' }, 200, 'PATCH')
+      assert.deepEqual(
+        (await feed()).find((m) => m.id === chosen.id),
+        chosen,
+      )
+      await root('/admin/users/' + b.id, undefined, 200, 'DELETE')
+      assert.deepEqual((await feed()).find((m) => m.id === chosen.id)?.mentions, [c])
+    },
+  )
+
+  await t.test('only both players can use their room chat during and after a game', async () => {
+    const host = await chatPlayer('ChatHost')
+    const guest = await chatPlayer('ChatGuest')
+    const outsider = await chatPlayer('ChatObserver')
+    const { room } = await host.request('/rooms', open)
+    const route = '/rooms/' + room.code
+    const chat = route + '/chat'
+    await host.request(chat, undefined, 403)
+    await host.request(chat, { text: 'ожидание' }, 403)
+    await guest.request(route + '/join', {})
+    const text = 'Приватное сообщение @ChatObserver'
+    const secret = (await host.request(chat, { text })).message
+    assert.deepEqual(secret.mentions, [])
+    await guest.request(
+      chat,
+      { text, mentions: [{ id: outsider.user.id, name: outsider.user.name }] },
+      400,
+    )
+    assert.deepEqual(await feed(guest.request, chat.toLowerCase()), [secret])
+    const denyObservers = async () => {
+      await anon(chat, undefined, 401)
+      await anon(chat, { text }, 401)
+      for (const request of [root, outsider.request]) {
+        await request(chat, undefined, 403)
+        await request(chat, { text }, 403)
+      }
+      assert.ok(!(await feed()).some((message) => message.id === secret.id || message.text === text))
+    }
+    await denyObservers()
+    await guest.request(route + '/leave', {})
+    await denyObservers()
+    const answer = (await guest.request(chat, { text: 'Спасибо за партию!' })).message
+    assert.deepEqual(
+      (await feed(host.request, chat)).map((m) => m.id),
+      [secret.id, answer.id],
+    )
+    const next = (await host.request('/rooms', hidden)).room
+    await outsider.request('/rooms/' + next.code + '/join', {})
+    const nextPath = '/rooms/' + next.code + '/chat'
+    assert.deepEqual(await feed(host.request, nextPath), [])
+    await guest.request(nextPath, undefined, 403)
+    await outsider.request(chat, undefined, 403)
+    await root('/admin/users/' + outsider.user.id, { status: 'blocked' }, 200, 'PATCH')
+    await host.request(nextPath, undefined, 403)
+    await host.request(nextPath, { text }, 403)
+    const sent = (await host.request('/chat', { text: 'Общее сообщение' })).message
+    await root('/admin/users/' + host.user.id, undefined, 200, 'DELETE')
+    assert.ok(!(await feed()).some((m) => m.id === sent.id))
+    assert.deepEqual(
+      (await feed(guest.request, chat)).map((m) => m.id),
+      [answer.id],
+    )
+    assert.equal(
+      (await pool.query('SELECT 1 FROM chat_messages WHERE author_id=$1', [host.user.id])).rowCount,
+      0,
+    )
+  })
+
+  await t.test(
+    'chat retention and pagination isolate both feeds, expire before cleanup, and cascade mentions',
+    async () => {
+      const sender = await chatPlayer('ChatHistory')
+      const partner = await chatPlayer('ChatPartner')
+      const { room } = await sender.request('/rooms', hidden)
+      const chat = '/rooms/' + room.code + '/chat'
+      await partner.request('/rooms/' + room.code + '/join', {})
+      const old = (await sender.request('/chat', { text: '@ChatPartner, привет' })).message
+      const oldRoom = (await sender.request(chat, { text: 'старое' })).message
+      await pool.query(
+        "UPDATE chat_messages SET created_at=now()-interval '30 days' WHERE id=ANY($1::uuid[])",
+        [[old.id, oldRoom.id]],
+      )
+      assert.ok(!(await feed()).some((m) => m.id === old.id))
+      assert.deepEqual(await feed(partner.request, chat), [])
+      const countLinks = async () =>
+        (await pool.query('SELECT 1 FROM chat_mentions WHERE message_id=$1', [old.id])).rowCount
+      assert.equal(await countLinks(), 1)
+      await purgeChat(pool)
+      assert.equal(await countLinks(), 0)
+      assert.equal(
+        (
+          await pool.query('SELECT 1 FROM chat_messages WHERE id=ANY($1::uuid[])', [
+            [old.id, oldRoom.id],
+          ])
+        ).rowCount,
+        0,
+      )
+      for (const code of [null, room.code]) {
+        const label = code ? 'private ' : 'public '
+        await pool.query(
+          `INSERT INTO chat_messages(author_id, room_code, text, created_at)
+        SELECT $1,$2,$3::text || n, now()-(66-n)*interval '1 microsecond' FROM generate_series(1,65) n`,
+          [sender.user.id, code, label],
+        )
+        const recent = code ? await feed(partner.request, chat) : await feed()
+        assert.deepEqual(
+          recent.map((m) => m.text),
+          Array.from({ length: 60 }, (_, i) => label + (i + 6)),
+        )
+      }
+      await partner.request('/rooms/' + room.code + '/leave', {})
+    },
+  )
+
+  await t.test('chat rate limit follows an account across sessions', async () => {
+    const first = await chatPlayer('ChatLimit')
+    const device = browser(telegramUrl)
+    await device('/login', first.credentials)
+    for (let i = 0; i < 12; i++) await (i % 2 ? device : first.request)('/chat', { text: 'тест' })
+    await device('/chat', { text: 'лишнее' }, 429)
+    await first.request('/chat', { text: 'лишнее' }, 429)
+    assert.equal((await feed(first.request)).length, 60)
+  })
+
+  await t.test(
+    'spectators see only live public games and cannot acknowledge a timeout for either player',
+    async () => {
+      const host = await chatPlayer('WatchHost')
+      const guest = await chatPlayer('WatchGuest')
+      await anon('/watch?page=-1', undefined, 400)
+      const { room } = await host.request('/rooms', { ...open, mode: 'timed', seconds: 15 })
+      const path = '/rooms/' + room.code
+      const watching = path + '/watch'
+      const listed = async () => (await anon('/watch')).rooms.find((r: Room) => r.code === room.code)
+      await anon(watching, undefined, 404)
+      assert.equal(await listed(), undefined)
+      const joined = (await guest.request(path + '/join', {})).room
+      const live = await listed()
+      assert.equal(live.host.name, 'WatchHost')
+      assert.equal(live.guest.name, 'WatchGuest')
+      assert.equal(live.board, undefined)
+      samePosition((await anon(watching)).room, joined)
+      await anon(path, undefined, 401)
+      await root(path + '/move', { cell: 1, moves: 0 }, 403)
+      await root(path + '/leave', {}, 403)
+      await host.request(path + '/move', { cell: 1, moves: 0 })
+      assert.equal((await anon(watching)).room.moves, 1)
+      await elapse(room.code, 16_000)
+      await expireRooms(pool)
+      const result = (await anon(watching)).room
+      assert.equal(result.winner, 'white')
+      assert.equal(result.reason, 'timeout')
+      assert.equal(await listed(), undefined)
+      assert.equal((await host.request('/me')).room.code, room.code)
+      assert.equal((await guest.request('/me')).room.code, room.code)
+      await pool.query("UPDATE rooms SET finished_at=now()-interval '11 minutes' WHERE code=$1", [
+        room.code,
+      ])
+      await anon(watching, undefined, 404)
+      assert.equal((await guest.request(path)).room.winner, 'white')
+      const hiddenRoom = (await guest.request('/rooms', hidden)).room
+      const privatePath = '/rooms/' + hiddenRoom.code
+      await host.request(privatePath + '/join', {})
+      await anon(privatePath + '/watch', undefined, 404)
+      await guest.request(privatePath + '/leave', {})
+      await anon(privatePath + '/watch', undefined, 404)
+    },
+  )
 })

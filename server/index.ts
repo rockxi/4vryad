@@ -3,6 +3,7 @@ import { bootstrapAdmin } from './accounts.ts'
 import { createApp } from './app.ts'
 import { expireRooms } from './rooms.ts'
 import { migrate } from './db.ts'
+import { purgeChat } from './chat.ts'
 
 const pool = new Pool({ connectionTimeoutMillis: 5000, statement_timeout: 10000 })
 pool.on('error', (err) => console.error('PostgreSQL pool error', err.name))
@@ -36,8 +37,12 @@ async function main() {
   }
   void tick()
   const interval = setInterval(tick, 1000)
+  const cleanChat = () => purgeChat(pool).catch(() => console.error('Chat cleanup failed'))
+  void cleanChat()
+  const chatInterval = setInterval(cleanChat, 15 * 60 * 1000)
   const stop = () => {
     clearInterval(interval)
+    clearInterval(chatInterval)
     server.close(() => void pool.end())
   }
   process.once('SIGTERM', stop)

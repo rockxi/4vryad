@@ -36,6 +36,11 @@ export interface LobbyRoom extends TimeControl {
   createdAt: string
 }
 
+export interface LiveRoom extends LobbyRoom {
+  guest: Player
+  moves: number
+}
+
 export interface Room extends LobbyRoom {
   clock: Clock
   serverNow: number
@@ -65,6 +70,8 @@ export interface Api {
   'POST /api/logout': { ok: true }
   'GET /api/leaderboard': { players: Player[] } // public, top 100
   'GET /api/rooms': { rooms: LobbyRoom[] } // public, open rooms
+  'GET /api/watch': { rooms: LiveRoom[]; more: boolean } // ?page=0, 20 per page
+  'GET /api/rooms/:code/watch': { room: Room } // public matches, read only
   'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean, mode?: Mode, seconds?: number }
   'GET /api/rooms/:code/preview': { room: LobbyRoom }
   'POST /api/rooms/:code/join': { room: Room }

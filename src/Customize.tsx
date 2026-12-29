@@ -12,7 +12,7 @@ import { defaultModel, type ChipModel, type Skin } from './board/Board3D'
 import { downloadModel } from './board/stl'
 import { useState } from 'react'
 import { looks } from './Looks'
-export type Theme = 'sky' | 'dawn' | 'night' | 'custom' | Exclude<Skin, 'classic'>
+export type Theme = (typeof looks)[Skin]['bg'] | 'dawn' | 'night' | 'custom'
 
 interface Props {
   skin: Skin
@@ -74,7 +74,7 @@ export function Customize({
           {([looks[skin].bg, 'dawn', 'night'] as const).map((v, i) => (
             <button aria-pressed={theme === v} key={v} onClick={() => setTheme(v)}>
               <i className={'swatch ' + v} />
-              {[skin === 'classic' ? 'Небо' : 'В стиле темы', 'Закат', 'Ночь'][i]}
+              {[looks[skin].bg === 'sky' ? 'Небо' : 'В стиле темы', 'Закат', 'Ночь'][i]}
             </button>
           ))}
         </div>

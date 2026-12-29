@@ -55,8 +55,11 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
   const red = new MeshBasicMaterial({ color: 0xe7354c })
   const hover = new Mesh(halo, blue)
   hover.rotation.x = -Math.PI / 2
-  scene.add(base, lamp, labels, pieces, markers, ghost, hover)
+  scene.add(base, lamp, pieces, markers, ghost, hover)
+  if (labels) scene.add(labels)
   const disposeLabels = () => {
+    if (!labels) return
+    scene.remove(labels)
     labels.geometry.dispose()
     labels.material.map?.dispose()
     labels.material.dispose()
@@ -323,10 +326,9 @@ export function createScene(canvas: HTMLCanvasElement, props: Board3DProps) {
         lights.dispose()
         lights = studio(next.skin)
         base.material = lamp.material = lights
-        scene.remove(labels)
         disposeLabels()
         labels = decorations(next.skin)
-        scene.add(labels)
+        if (labels) scene.add(labels)
       }
       const modelChanged = skinChanged || JSON.stringify(next.model) !== JSON.stringify(previous.model)
       const moved = JSON.stringify(next.board) !== JSON.stringify(previous.board)

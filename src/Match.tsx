@@ -1,5 +1,7 @@
 import {
   FlagIcon,
+  EyeIcon,
+  SignOutIcon,
   ArrowClockwiseIcon,
   TrophyIcon,
   RobotIcon,
@@ -9,9 +11,12 @@ import type { Color } from '../shared/game'
 import type { Room } from '../shared/api'
 import { flip, levels, type LocalGame } from './game'
 import { Chip } from './Setup'
+import { ShareWatch } from './Watch'
 import { ModeLabel, PlayerClock } from './Clocks'
 
 type Props = {
+  watching: boolean
+  notify: (text: string) => void
   room: Room | null
   local: LocalGame | null
   myColor: Color
@@ -44,7 +49,23 @@ function matchTip(match: Room | LocalGame, myColor: Color, myTurn: boolean) {
   }
 }
 
+function spectatorStatus(next: Color, winner: Room['winner']) {
+  if (winner === 'draw') return 'Ничья'
+  if (winner) return winner === 'white' ? 'Белые победили' : 'Чёрные победили'
+  return next === 'white' ? 'Ход белых' : 'Ход чёрных'
+}
+
+function spectatorTip(room: Room) {
+  const loser = room.winner === 'white' ? 'чёрных' : 'белых'
+  if (room.reason === 'timeout') return 'У ' + loser + ' закончилось время.'
+  if (room.reason === 'resign') return room.winner === 'white' ? 'Чёрные сдались.' : 'Белые сдались.'
+  if (room.winner) return matchTip(room, 'white', false)
+  return 'Вращайте поле или переключитесь на вид сверху. Ваш ракурс виден только вам.'
+}
+
 export function Match({
+  watching,
+  notify,
   room,
   local,
   myColor,
@@ -66,25 +87,33 @@ export function Match({
   const mine = next === myColor
   const status = cancelled
     ? 'Игра отменена'
-    : winner === 'draw'
-      ? 'Ничья'
-      : winner
-        ? winner === myColor
-          ? 'Вы победили!'
-          : 'Вы проиграли'
-        : mine
-          ? busy
-            ? 'Отправляем ход…'
-            : 'Ваш ход'
-          : local
-            ? 'Бот думает…'
-            : 'Ход соперника'
+    : watching
+      ? spectatorStatus(next, winner)
+      : winner === 'draw'
+        ? 'Ничья'
+        : winner
+          ? winner === myColor
+            ? 'Вы победили!'
+            : 'Вы проиграли'
+          : mine
+            ? busy
+              ? 'Отправляем ход…'
+              : 'Ваш ход'
+            : local
+              ? 'Бот думает…'
+              : 'Ход соперника'
   return (
     <section className={'panel match' + (done ? ' finished' : '') + (clocked ? ' clocked' : '')}>
       <div>
+        {watching && (
+          <div className="spectator-label">
+            <EyeIcon weight="fill" />
+            Режим наблюдателя
+          </div>
+        )}
         <div className="status" aria-live="polite">
           <h1>
-            {winner === myColor && <TrophyIcon weight="fill" />}
+            {!watching && winner === myColor && <TrophyIcon weight="fill" />}
             {status}
           </h1>
           <small>
@@ -92,7 +121,7 @@ export function Match({
               ? 'Ход ' + (moves + 1)
               : cancelled
                 ? 'Без рейтинга'
-                : room
+                : room && !watching
                   ? (score > 0 ? '+' : '') + score + ' Elo'
                   : 'Ходов ' + moves}
           </small>
@@ -113,7 +142,7 @@ export function Match({
               <div className="details">
                 <b>
                   {bot && <RobotIcon weight="fill" />}
-                  {color === myColor ? 'Вы' : bot ? 'Бот' : player?.name}
+                  {!watching && color === myColor ? 'Вы' : bot ? 'Бот' : player?.name}
                 </b>
                 <small>
                   {player
@@ -135,9 +164,15 @@ export function Match({
           )
         })}
       </div>
-      <p className="muted tip">{matchTip(match, myColor, mine)}</p>
+      <p className="muted tip">
+        {watching && room ? spectatorTip(room) : matchTip(match, myColor, mine)}
+      </p>
       <div className="match-actions">
-        {done ? (
+        {watching ? (
+          <button className="secondary stop-watch" onClick={reset}>
+            <SignOutIcon weight="bold" /> Выйти из просмотра
+          </button>
+        ) : done ? (
           <>
             <button className="primary" onClick={reset}>
               Новая игра
@@ -155,6 +190,7 @@ export function Match({
             {room ? 'Сдаться' : 'Завершить'}
           </button>
         )}
+        {room && !room.isPrivate && !done && <ShareWatch code={room.code} notify={notify} />}
       </div>
     </section>
   )
@@ -180,6 +216,14 @@ const guide = [
   [
     'Выберите время',
     'В классической партии часов нет. В блице у каждого игрока свой запас времени на всю партию. В режиме «Ограничение по времени» отсчёт начинается заново на каждом ходу.',
+  ],
+  [
+    'Смотрите открытые партии',
+    'В разделе «Онлайн» нажмите «Смотреть» и выберите двух игроков. Регистрация не нужна. Значок ссылки в открытой партии позволяет пригласить зрителей. К комнатам по коду наблюдатели подключиться не могут.',
+  ],
+  [
+    'Общайтесь в чате',
+    'Откройте чат в верхнем меню. На главной он общий. Войдите, чтобы написать сообщение. Наберите @ и выберите игрока из подсказок. Во время онлайн-партии сообщения доступны только вам и сопернику. Часы в это время продолжают идти.',
   ],
 ]
 export function Guide({ close }: { close: () => void }) {

@@ -4,6 +4,7 @@ import helmet from 'helmet'
 import path from 'node:path'
 import type { Pool } from 'pg'
 import { registerAccounts } from './accounts.ts'
+import { registerChat } from './chat.ts'
 import { HttpError } from './db.ts'
 import { registerRooms } from './rooms.ts'
 
@@ -84,6 +85,7 @@ export function createApp(
   })
 
   registerAccounts(app, pool, production, telegramToken)
+  registerChat(app, pool)
   registerRooms(app, pool)
   app.use('/api', (_, res) => {
     res.status(404).json({ error: 'Страница не найдена' })

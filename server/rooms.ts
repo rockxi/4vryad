@@ -138,7 +138,7 @@ async function finish(db: PoolClient, room: Room, winner: Color | 'draw', reason
   const delta = Math.round(32 * (score - expected))
 
   await db.query(
-    `UPDATE rooms SET status='finished', winner=$1, reason=$2, host_delta=$3, clock=$5 WHERE code=$4`,
+    `UPDATE rooms SET status='finished', finished_at=now(), winner=$1, reason=$2, host_delta=$3, clock=$5 WHERE code=$4`,
     [winner, reason, delta, room.code, afterMove(room, room.clock, room.turn, room.serverNow, true)],
   )
   if (reason === 'timeout') {
@@ -279,6 +279,35 @@ export function registerRooms(app: Express, pool: Pool) {
       JOIN users h ON r.host_id=h.id WHERE r.status='waiting' AND NOT r.is_private
       AND r.created_at > now() - interval '1 hour' ORDER BY r.created_at DESC LIMIT 100`)
     res.json({ rooms })
+  })
+
+  app.get('/api/watch', async (req, res) => {
+    const page = req.query.page ?? '0'
+    if (typeof page !== 'string' || !/^\d{1,5}$/.test(page))
+      throw new HttpError(400, 'Неверная страница')
+    const { rows } = await pool.query(
+      `SELECT ${lobbyColumns}, ${publicProfile('g')} as guest, r.moves
+       FROM rooms r JOIN users h ON h.id=r.host_id JOIN users g ON g.id=r.guest_id
+       WHERE r.status='playing' AND NOT r.is_private
+       ORDER BY r.created_at DESC, r.code LIMIT 21 OFFSET $1`,
+      [Number(page) * 20],
+    )
+    res.json({ rooms: rows.slice(0, 20), more: rows.length > 20 })
+  })
+
+  // Only expose game state. Spectators never consume a player's pending result or
+  // run a move, resignation or clock settlement. The clock worker handles expiry.
+  app.get('/api/rooms/:code/watch', async (req, res) => {
+    const code = roomCode(req.params.code)
+    const {
+      rows: [room],
+    } = await pool.query<Room>(
+      `${roomQuery} WHERE r.code=$1 AND NOT r.is_private
+       AND (r.status='playing' OR (r.status='finished' AND r.finished_at > now() - interval '10 minutes'))`,
+      [code],
+    )
+    if (!room) throw new HttpError(404, 'Эта партия недоступна для просмотра')
+    res.json({ room: { ...room, serverNow: Date.now(), turn: turn(room.board) } })
   })
 
   app.post('/api/rooms', async (req, res) => {

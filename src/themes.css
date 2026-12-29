@@ -148,9 +148,12 @@
   font-size: 15px;
   padding: 8px;
 }
+.looks {
+  gap: 12px;
+}
 .look-list {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   grid-template-columns: minmax(0, 1fr);
 }
 .look {
@@ -159,11 +162,11 @@
   gap: 12px;
   border: 2px solid transparent;
   background: var(--pale);
-  padding: 5px 12px 5px 5px;
+  padding: 4px 12px 4px 4px;
   min-height: 0;
   font-size: 16px;
   overflow: hidden;
-  line-height: 1.1;
+  line-height: 1.2;
 }
 .look[aria-pressed='true'] {
   border-color: var(--blue);
@@ -175,14 +178,29 @@
 .look-sample {
   flex: 0 0 35%;
   aspect-ratio: 1.75;
+  max-height: clamp(36px, (100dvh - 490px) / 6, 68px);
   background: center/cover;
   display: grid;
   place-items: center;
   border-radius: 10px;
   font-size: clamp(13px, 1.18vw, 17px);
 }
-.look-classic .look-sample {
+.look-classic .look-sample,
+.look-clean .look-sample {
   background-image: url('/sky.jpg');
+}
+.look-clean .look-sample {
+  position: relative;
+}
+.look-clean .look-sample svg {
+  position: absolute;
+  height: 100%;
+  width: 100%;
+  filter: drop-shadow(0 2px 2px #0752a54d);
+}
+.look-clean > span:last-of-type,
+.current-look {
+  text-wrap: balance;
 }
 .look-cyber .look-sample,
 .scenery.cyber,
@@ -237,18 +255,18 @@ header button.logo:enabled:is(:active, :hover) {
   display: inline-block;
   font-style: normal;
 }
-.wordmark[data-art='classic'] {
+.wordmark:is([data-art='classic'], [data-art='clean']) {
   transform: rotate(-5deg) skewX(-7deg);
   filter: drop-shadow(0 0.075em 0 #0859ae) drop-shadow(0 0.09em 0.1em #015bb538);
 }
-.wordmark[data-art='classic'] :is(b, strong) {
+.wordmark:is([data-art='classic'], [data-art='clean']) :is(b, strong) {
   font-weight: 900;
   -webkit-text-stroke: 0.24em #0752a5;
   paint-order: stroke fill;
   letter-spacing: -0.045em;
   text-shadow: 0 0.068em #b8e7ff;
 }
-.wordmark[data-art='classic'] b {
+.wordmark:is([data-art='classic'], [data-art='clean']) b {
   font-size: 1.62em;
   color: #ffdd3c;
   text-shadow: 0 0.06em #ff9200;
@@ -256,7 +274,7 @@ header button.logo:enabled:is(:active, :hover) {
   transform: rotate(-6deg);
   margin-right: 0.12em;
 }
-.wordmark[data-art='classic'] i {
+.wordmark:is([data-art='classic'], [data-art='clean']) i {
   font:
     900 0.56em/1.1 'Rubik Variable',
     sans-serif;
@@ -511,13 +529,13 @@ header button.logo:enabled:is(:active, :hover) {
   --shadow: 0 4px #b7cada, 0 6px 0 #aa842343, 0 9px 10px #88620029;
   --veil: #2420318c;
 }
-:root:not([data-skin='classic']) {
+:root:not([data-skin='classic'], [data-skin='clean']) {
   font-family: 'Onest Variable', sans-serif;
 }
-:root:not([data-skin='classic']) .mascot {
+:root:not([data-skin='classic'], [data-skin='clean']) .mascot {
   display: none;
 }
-:root:not([data-skin='classic']) :is(.dialog, .panel) {
+:root:not([data-skin='classic'], [data-skin='clean']) :is(.dialog, .panel) {
   background: var(--paper);
   border-color: var(--stroke);
   border-radius: var(--frame);
@@ -525,19 +543,20 @@ header button.logo:enabled:is(:active, :hover) {
     var(--shadow),
     0 18px 44px #191a231e;
 }
-:root:not([data-skin='classic']) :is(.float, .tools > div, .tools .theme-toggle, .tools .drag) {
+:root:not([data-skin='classic'], [data-skin='clean'])
+  :is(.float, .tools > div, .tools .theme-toggle, .tools .drag) {
   background: var(--chrome);
   color: var(--ink);
   box-shadow: var(--shadow);
   border: 1px solid var(--stroke);
   border-radius: var(--radius);
 }
-:root:not([data-skin='classic'])
+:root:not([data-skin='classic'], [data-skin='clean'])
   :is(.float svg, .tools .theme-toggle svg, .mode-select svg:first-child) {
   color: var(--blue);
   filter: none;
 }
-:root:not([data-skin='classic'])
+:root:not([data-skin='classic'], [data-skin='clean'])
   :is(
     .tools .theme-toggle[aria-pressed='true'],
     .tools button:hover,
@@ -556,11 +575,12 @@ header button.logo:enabled:is(:active, :hover) {
   border-radius: var(--radius);
   box-shadow: none;
 }
-:root:not([data-skin='classic']) :is(.player.active, .mode-card.picked, .options [aria-pressed='true']) {
+:root:not([data-skin='classic'], [data-skin='clean'])
+  :is(.player.active, .mode-card.picked, .options [aria-pressed='true']) {
   background: var(--tint);
   border-color: var(--blue);
 }
-:root:not([data-skin='classic'])
+:root:not([data-skin='classic'], [data-skin='clean'])
   :is(
     .options button,
     .mode-select,
@@ -579,24 +599,26 @@ header button.logo:enabled:is(:active, :hover) {
   ) {
   border-radius: var(--radius);
 }
-:root:not([data-skin='classic']) :is(.segments button, .options button:not([aria-pressed='true'])) {
+:root:not([data-skin='classic'], [data-skin='clean'])
+  :is(.segments button, .options button:not([aria-pressed='true'])) {
   color: var(--muted);
 }
-:root:not([data-skin='classic']) :is(.look, .mode-select, .options button:not([aria-pressed='true'])) {
+:root:not([data-skin='classic'], [data-skin='clean'])
+  :is(.look, .mode-select, .options button:not([aria-pressed='true'])) {
   border: 1px solid var(--stroke);
   background: var(--paper);
   color: var(--ink);
 }
-:root:not([data-skin='classic'])
+:root:not([data-skin='classic'], [data-skin='clean'])
   :is(.look[aria-pressed='true'], .mode-select:hover, .options button:hover) {
   border-color: var(--blue);
   background: var(--tint);
 }
-:root:not([data-skin='classic']) .options button {
+:root:not([data-skin='classic'], [data-skin='clean']) .options button {
   color: var(--blue);
   box-shadow: none;
 }
-:root:not([data-skin='classic'])
+:root:not([data-skin='classic'], [data-skin='clean'])
   :is(
     .round[aria-pressed='true'],
     .primary,
@@ -612,45 +634,45 @@ header button.logo:enabled:is(:active, :hover) {
   border-color: transparent;
   transform: none;
 }
-:root:not([data-skin='classic']) .round[aria-pressed='true'] svg {
+:root:not([data-skin='classic'], [data-skin='clean']) .round[aria-pressed='true'] svg {
   color: inherit;
 }
-:root:not([data-skin='classic']) .start svg {
+:root:not([data-skin='classic'], [data-skin='clean']) .start svg {
   filter: none;
 }
-:root:not([data-skin='classic']) .plain {
+:root:not([data-skin='classic'], [data-skin='clean']) .plain {
   color: var(--blue);
 }
-:root:not([data-skin='classic']) .veil {
+:root:not([data-skin='classic'], [data-skin='clean']) .veil {
   background: var(--veil);
 }
-:root:not([data-skin='classic']) .guide p {
+:root:not([data-skin='classic'], [data-skin='clean']) .guide p {
   color: var(--ink);
 }
-:root:not([data-skin='classic']) :is(.account-score svg, .account-empty svg) {
+:root:not([data-skin='classic'], [data-skin='clean']) :is(.account-score svg, .account-empty svg) {
   color: var(--blue);
 }
-:root:not([data-skin='classic']) .toast {
+:root:not([data-skin='classic'], [data-skin='clean']) .toast {
   background: var(--ink);
   color: var(--paper);
   border-radius: var(--radius);
 }
-:root:not([data-skin='classic']) input:not([type='range'], [type='file']) {
+:root:not([data-skin='classic'], [data-skin='clean']) input:not([type='range'], [type='file']) {
   color: var(--ink);
   border-color: var(--stroke);
   border-radius: var(--radius);
   background: var(--pale);
 }
-:root:not([data-skin='classic']) input::placeholder {
+:root:not([data-skin='classic'], [data-skin='clean']) input::placeholder {
   color: var(--muted);
 }
-:root:not([data-skin='classic']) input:not([type='range'], [type='file']):focus {
+:root:not([data-skin='classic'], [data-skin='clean']) input:not([type='range'], [type='file']):focus {
   border-color: var(--blue);
 }
-:root:not([data-skin='classic']) .look[aria-pressed='true'] {
+:root:not([data-skin='classic'], [data-skin='clean']) .look[aria-pressed='true'] {
   outline: 1px solid var(--blue);
 }
-:root:not([data-skin='classic']) .table .stage {
+:root:not([data-skin='classic'], [data-skin='clean']) .table .stage {
   filter: drop-shadow(0 23px 16px #402d143e);
 }
 /* Midnight city */
@@ -1125,9 +1147,6 @@ html[data-skin='bricks'] .chip.black:after {
   .mode-select svg:first-child {
     font-size: 20px;
   }
-  .looks {
-    gap: 12px;
-  }
   .mode-picker .segments button {
     font-size: 14px;
   }
@@ -1221,7 +1240,7 @@ html[data-skin='bricks'] .chip.black:after {
     max-height: clamp(190px, calc(100dvh - 605px), 370px);
   }
   .app:not(.expanded) main:has(.looks, .customize) .stage {
-    max-height: clamp(150px, calc(100dvh - 638px), 325px);
+    max-height: clamp(150px, calc(100dvh - 668px), 325px);
   }
   .looks,
   .customize {
@@ -1236,7 +1255,7 @@ html[data-skin='bricks'] .chip.black:after {
   }
   .look-sample {
     aspect-ratio: auto;
-    height: 44px;
+    height: 38px;
     font-size: 12px;
   }
   .looks .plain {

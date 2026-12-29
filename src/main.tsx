@@ -42,6 +42,8 @@ import { Setup, RoomFinder, Waiting } from './Setup'
 import { Auth, Profile, Admin, Leaderboard } from './Accounts'
 import { Customize, type Theme } from './Customize'
 import { Match, Guide } from './Match'
+import { WatchList } from './Watch'
+import { Chat } from './Chat'
 
 import { CompactClocks } from './Clocks'
 import { ModePicker } from './Modes'
@@ -49,6 +51,7 @@ import { control, type TimeControl } from '../shared/clock'
 import { Looks, looks, Wordmark } from './Looks'
 import { cleanLaunch, signInTelegram, telegramRoom, useTelegram, miniApp } from './telegram'
 import './themes.css'
+import './social.css'
 
 const titles = {
   modes: 'Режим игры',
@@ -58,15 +61,23 @@ const titles = {
   rating: 'Рейтинг игроков',
   guide: 'Как играть',
   rooms: 'Найти комнату',
+  watch: 'Идут сейчас',
   quit: 'Завершить игру?',
 }
 type DialogName = keyof typeof titles
 const invited = (new URL(location.href).searchParams.get('room') ?? telegramRoom ?? '').toUpperCase()
 const invitation = /^[A-Z0-9]{6}$/.test(invited) ? invited : ''
 
+const watchLink =
+  new URL(location.href).searchParams.get('watch') ??
+  telegramRoom?.match(/^watch_([a-z0-9]{6})$/i)?.[1] ??
+  ''
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [room, setRoom] = useState<Room | null>(null)
+  const [watching, setWatching] = useState(false)
+  const [chatOpen, setChatOpen] = useState(false)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
@@ -98,15 +109,18 @@ function App() {
   const match = room ?? local
   const moves = room?.moves ?? local?.moves.length ?? 0
   const previous = useRef(moves)
-  const board = settings && !moves ? demo : (match?.board ?? demo)
-  const myColor = room
-    ? room.host.id === user?.id
-      ? room.hostColor
-      : flip(room.hostColor)
-    : (local?.color ?? 'white')
+  const board = match?.board ?? demo
+  const myColor = watching
+    ? 'white'
+    : room
+      ? room.host.id === user?.id
+        ? room.hostColor
+        : flip(room.hostColor)
+      : (local?.color ?? 'white')
   const next = match ? turn(match.board) : myColor
   const canPlay =
     !!match &&
+    !watching &&
     !match.winner &&
     (!room || room.status === 'playing') &&
     myColor === next &&
@@ -119,6 +133,8 @@ function App() {
     open(null)
   }
   const reset = () => {
+    setWatching(false)
+    setChatOpen(false)
     setOffline(false)
     setRoom(null)
     ai.end()
@@ -140,29 +156,33 @@ function App() {
   }, [moves, sound])
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modal) {
+      if (e.key === 'Escape' && !modal && !chatOpen && !e.defaultPrevented) {
         expand(false)
         customize(false)
       }
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [modal])
-  const playing = (!!local && !local.winner) || room?.status === 'playing'
+  }, [modal, chatOpen])
+  const live = (!!local && !local.winner) || room?.status === 'playing'
+  const playing = !watching && live
+  const inChatRoom = !watching && room && (room.status === 'playing' || room.status === 'finished')
   useTelegram(
     playing,
     looks[skin].accent,
-    modal
-      ? close
-      : settings
-        ? () => customize(false)
-        : big
-          ? () => expand(false)
-          : !playing && match
-            ? home
-            : null,
+    chatOpen
+      ? () => setChatOpen(false)
+      : modal
+        ? close
+        : settings
+          ? () => customize(false)
+          : big
+            ? () => expand(false)
+            : !playing && match
+              ? home
+              : null,
   )
-  const showSmallClocks = (big || !!settings) && playing && match && match.mode !== 'classic'
+  const showSmallClocks = (big || !!settings) && live && match && match.mode !== 'classic'
   function home() {
     if (playing || busy) return
     customize(false)
@@ -179,13 +199,14 @@ function App() {
       if (innerHeight < 610) document.querySelector('aside')?.scrollIntoView({ block: 'start' })
       return
     }
-    if (playing && !match?.winner) {
+    if (live && !match?.winner) {
       if (innerHeight < 530 && innerWidth < 610) expand(true)
       window.scrollTo(0, 0)
     }
-  }, [playing, settings, match?.winner])
+  }, [live, settings, match?.winner])
   useEffect(() => {
     if (match?.winner || room?.status === 'cancelled') {
+      setChatOpen(false)
       expand(false)
       customize(false)
       open((m) => (m === 'quit' ? null : m))
@@ -198,12 +219,48 @@ function App() {
   function accept(r: Room) {
     setRoom(r)
     setOffline(false)
-    if (r.status === 'finished') {
+    if (!watching && r.status === 'finished') {
       const current = r.host.id === user?.id ? r.host : r.guest
       if (current) setUser((u) => (u && u.id === current.id ? { ...u, ...current } : u))
     }
   }
+  // A spectator link can be reloaded and shared without a session or exposing a private code.
+  const watchedCode = watching ? room?.code : undefined
+  useEffect(() => {
+    if (!ready) return
+    const url = new URL(location.href)
+    if (watchedCode) url.searchParams.set('watch', watchedCode)
+    else url.searchParams.delete('watch')
+    if (url.href !== location.href) history.replaceState(null, '', url)
+  }, [ready, watchedCode])
+
+  async function watch(code: string) {
+    if (busy) return
+    setBusy(true)
+    const sentAt = Date.now()
+    try {
+      const { room: r } = await request<Api['GET /api/rooms/:code/watch']>(
+        '/api/rooms/' + code + '/watch',
+      )
+      setOffset(r.serverNow - (sentAt + Date.now()) / 2)
+      setRoom(r)
+      setWatching(true)
+      setChatOpen(false)
+      setOnline(true)
+      setOffline(false)
+      customize(false)
+      ai.end()
+      look('reset')
+      close()
+    } catch (error) {
+      showError(error)
+    } finally {
+      setBusy(false)
+    }
+  }
   function signedOut() {
+    setWatching(false)
+    setChatOpen(false)
     setOffline(false)
     setUser(null)
     if (room) {
@@ -213,13 +270,14 @@ function App() {
     close()
   }
   async function onlineAction(path: string, body: unknown = {}, newRoom = false) {
-    if (busy) return
+    if (busy || watching) return
     setBusy(true)
     const sentAt = Date.now()
     try {
       const { room: r } = await request<{ room: Room }>(path, body)
       setOffset(r.serverNow - (sentAt + Date.now()) / 2)
       if (newRoom) {
+        setChatOpen(false)
         look('reset')
         ai.end()
         customize(false)
@@ -264,7 +322,8 @@ function App() {
         throw Error('Не удалось сохранить вход. Откройте игру в приложении Telegram.')
       setUser(state.user)
       const previousResult =
-        state.room?.status === 'finished' && (pending || inviteCode || (local && !local.winner))
+        state.room?.status === 'finished' &&
+        (pending || inviteCode || watchLink || (local && !local.winner))
       if (state.room && previousResult) {
         const color =
           state.room.host.id === state.user?.id ? state.room.hostColor : flip(state.room.hostColor)
@@ -275,6 +334,8 @@ function App() {
         )
       }
       if (state.room && !previousResult) {
+        setWatching(false)
+        setChatOpen(false)
         setOffset(state.room.serverNow - (sentAt + Date.now()) / 2)
         setRoom(state.room)
         setOnline(true)
@@ -284,6 +345,8 @@ function App() {
       } else if (afterLogin) {
         close()
         if (pending) await enter(pending, true)
+      } else if (/^[a-z0-9]{6}$/i.test(watchLink) && !inviteCode && (!local || local.winner)) {
+        await watch(watchLink.toUpperCase())
       } else if (inviteCode) {
         open('rooms')
       }
@@ -304,7 +367,9 @@ function App() {
     async function update(code: string) {
       try {
         const sentAt = Date.now()
-        const { room: r } = await request<{ room: Room }>('/api/rooms/' + code)
+        const { room: r } = await request<{ room: Room }>(
+          '/api/rooms/' + code + (watching ? '/watch' : ''),
+        )
         if (disposed) return
         if (r.mode !== 'classic') setOffset(r.serverNow - (sentAt + Date.now()) / 2)
         if (r.moves !== room?.moves || r.status !== room.status) {
@@ -319,7 +384,8 @@ function App() {
       } catch (error) {
         if (disposed) return
         if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-          signedOut()
+          if (watching) reset()
+          else signedOut()
           showError(error)
           return
         }
@@ -336,7 +402,7 @@ function App() {
       disposed = true
       clearTimeout(timer)
     }
-  }, [room, busy])
+  }, [room, busy, watching])
 
   function start() {
     if (online) void enter('create')
@@ -355,6 +421,7 @@ function App() {
     else ai.move(cell)
   }
   function leave() {
+    if (watching) return reset()
     if (room) void onlineAction('/api/rooms/' + room.code + '/leave', { status: room.status })
     else reset()
   }
@@ -396,6 +463,19 @@ function App() {
             <BookOpenIcon weight="fill" />
             <span>Как играть</span>
           </button>
+          {ready && (!match || inChatRoom) && (
+            <Chat
+              user={user}
+              serverOffsetMs={serverOffsetMs}
+              room={room}
+              open={chatOpen}
+              toggle={setChatOpen}
+              login={() => {
+                setChatOpen(false)
+                open('auth')
+              }}
+            />
+          )}
         </nav>
         <div className="actions">
           <button
@@ -460,6 +540,8 @@ function App() {
             <Waiting room={room} busy={busy} leave={leave} />
           ) : match ? (
             <Match
+              watching={watching}
+              notify={notify}
               serverOffsetMs={serverOffsetMs}
               room={room}
               local={local}
@@ -490,6 +572,7 @@ function App() {
                 start,
               }}
               openRooms={() => open('rooms')}
+              openWatch={() => open('watch')}
               busy={busy || !ready}
             />
           )}
@@ -511,6 +594,7 @@ function App() {
           <div className="tools">
             {showSmallClocks && match ? (
               <CompactClocks
+                watching={watching}
                 match={match}
                 myColor={myColor}
                 next={next}
@@ -523,6 +607,12 @@ function App() {
                     'Партия завершена'
                   ) : room?.status === 'waiting' ? (
                     'Ждём соперника'
+                  ) : watching ? (
+                    next === 'white' ? (
+                      'Ход белых'
+                    ) : (
+                      'Ход чёрных'
+                    )
                   ) : next === myColor ? (
                     'Ваш ход'
                   ) : (
@@ -536,7 +626,7 @@ function App() {
                 )}
               </span>
             )}
-            {!big && !playing && (
+            {!big && !live && (
               <button
                 className="theme-toggle"
                 aria-label="Темы"
@@ -630,6 +720,7 @@ function App() {
               {modal === 'admin' && user?.admin && <Admin />}
               {modal === 'rating' && <Leaderboard user={user} />}
               {modal === 'guide' && <Guide close={close} />}
+              {modal === 'watch' && <WatchList watch={watch} busy={busy} />}
               {modal === 'rooms' && (
                 <RoomFinder initial={inviteCode} join={(code) => void enter(code)} busy={busy} />
               )}

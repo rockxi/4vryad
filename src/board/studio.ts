@@ -93,6 +93,7 @@ export function studio(skin: Skin = 'classic') {
 }
 
 export function decorations(skin: Skin = 'classic') {
+  if (skin === 'clean') return null
   const plane = document.createElement('canvas')
   plane.width = 2048
   plane.height = 140

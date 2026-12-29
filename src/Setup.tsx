@@ -5,6 +5,8 @@ import {
   CopyIcon,
   DiceFiveIcon,
   GlobeHemisphereWestIcon,
+  EyeIcon,
+  MagnifyingGlassIcon,
   LinkIcon,
   LockKeyIcon,
   PlayIcon,
@@ -40,6 +42,7 @@ type SetupProps = {
   setPrivate: (v: boolean) => void
   start: () => void
   openRooms: () => void
+  openWatch: () => void
   busy: boolean
 }
 export function Setup(p: SetupProps) {
@@ -117,9 +120,19 @@ export function Setup(p: SetupProps) {
         )}
       </button>
       {p.online && (
-        <button className="plain roomsButton" onClick={p.openRooms}>
-          Найти комнату или ввести код <ArrowRightIcon weight="bold" size={18} />
-        </button>
+        <div className="roomsButton">
+          <button
+            className="plain"
+            onClick={p.openRooms}
+            aria-label="Найти комнату или ввести код"
+            title="Найти комнату или ввести код"
+          >
+            <MagnifyingGlassIcon weight="bold" /> Найти комнату
+          </button>
+          <button className="plain" onClick={p.openWatch} disabled={p.busy}>
+            <EyeIcon weight="fill" /> Смотреть
+          </button>
+        </div>
       )}
     </section>
   )
@@ -257,8 +270,10 @@ export function Waiting({ room, leave, busy }: { room: Room; leave: () => void; 
       <h1>Ждём соперника</h1>
       <strong className="waiting-mode">{modeText(room)}</strong>
       <p className="muted">
-        {room.isPrivate ? 'Войти можно по ссылке или коду.' : 'Комната открыта для всех игроков.'} Игра
-        начнётся, когда подключится второй игрок.
+        {room.isPrivate
+          ? 'Войти можно по ссылке или коду.'
+          : 'За открытой партией могут наблюдать гости.'}{' '}
+        Игра начнётся, когда подключится второй игрок.
       </p>
       <button className="code" onClick={() => copy('code')} aria-label={'Скопировать код ' + room.code}>
         <b>{room.code}</b>

@@ -1,7 +1,9 @@
 import { Parts, box, outline, type Path } from './parts.ts'
 
-export type Skin = 'classic' | 'cyber' | 'construct' | 'nordic' | 'bricks'
-type Special = Exclude<Skin, 'classic'>
+type Classic = 'classic' | 'clean'
+type Special = 'cyber' | 'construct' | 'nordic' | 'bricks'
+export type Skin = Classic | Special
+export const isClassic = (skin: Skin): skin is Classic => skin === 'classic' || skin === 'clean'
 type BoardStyle = {
   palette: number[]
   body: (parts: Parts) => void

@@ -1,6 +1,6 @@
 import { Vector3 } from 'three'
 import { Parts, box, shapes } from './parts.ts'
-import { type Skin, boardStyles, pieceStyles } from './skins.ts'
+import { type Skin, boardStyles, isClassic, pieceStyles } from './skins.ts'
 import type { Color } from '../../shared/game.ts'
 
 export type ChipModel = { shape: 'round' | 'square' | 'hex'; width: number; bevel: number }
@@ -14,7 +14,7 @@ export const chipOrigin = (cell: number, level: number) =>
 
 export function boardGeometry(skin: Skin = 'classic') {
   const parts = new Parts()
-  if (skin !== 'classic') {
+  if (!isClassic(skin)) {
     const style = boardStyles[skin]
     style.body(parts)
     for (let cell = 0; cell < 25; cell++) style.cell(parts, cellX(cell), cellZ(cell), cell % 5)
@@ -71,6 +71,8 @@ export function boardGeometry(skin: Skin = 'classic') {
       0.48,
     )
   }
+  if (skin === 'clean') return parts.finish()
+
   for (let i = 0; i < 4; i++) {
     const x = 0.69 + i * 0.37
     const plastic = 0xbfd4eb
@@ -143,7 +145,7 @@ export function chipGeometry(model: ChipModel, color: Color, skin: Skin = 'class
   const parts = new Parts()
   const r = chipRadius(model)
   const b = 0.012 + model.bevel * 0.0008
-  if (skin !== 'classic') {
+  if (!isClassic(skin)) {
     pieceStyles[skin](parts, shapes[model.shape], color === 'white', r, b)
     return parts.finish()
   }
