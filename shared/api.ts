@@ -1,0 +1,64 @@
+import type { Board, Color, Point } from './game.ts'
+
+export interface Player {
+  id: string
+  name: string
+  rating: number
+  wins: number
+  draws: number
+  losses: number
+}
+
+export interface User extends Player {
+  email: string
+  admin: boolean
+}
+
+export type Status = 'active' | 'blocked' | 'inactive'
+export interface ManagedUser extends User {
+  status: Status
+  createdAt: string
+}
+
+export interface LobbyRoom {
+  code: string // 6 capitals/digits
+  host: Player
+  hostColor: Color
+  isPrivate: boolean
+  createdAt: string
+}
+
+export interface Room extends LobbyRoom {
+  guest: Player | null
+  status: 'waiting' | 'playing' | 'finished' | 'cancelled'
+  board: Board
+  turn: Color
+  moves: number // send back verbatim when moving
+  lastCell: number | null
+  winner: Color | 'draw' | null
+  line: Point[]
+  reason: 'line' | 'draw' | 'resign' | 'cancel' | 'moderation' | null
+  hostDelta: number // guest rating change is its inverse
+}
+
+export type ApiError = { error: string } // Russian, all non-2xx
+
+// Same-origin requests. Send JSON objects, including {} for empty POST requests.
+// Name 2–24 characters, password 8–128 characters. Email max 254 characters.
+export interface Api {
+  'GET /api/health': { ok: true }
+  'GET /api/me': { user: User | null; room: Room | null } // active room only
+  'POST /api/register': { user: User } // { name, email, password }
+  'POST /api/login': { user: User } // { email, password }
+  'POST /api/logout': { ok: true }
+  'GET /api/leaderboard': { players: Player[] } // public, top 100
+  'GET /api/rooms': { rooms: LobbyRoom[] } // public, open rooms
+  'POST /api/rooms': { room: Room } // { hostColor: Color, isPrivate: boolean }
+  'POST /api/rooms/:code/join': { room: Room }
+  'GET /api/rooms/:code': { room: Room } // participants only
+  'POST /api/rooms/:code/move': { room: Room } // { cell: number, moves: number }
+  'POST /api/rooms/:code/leave': { room: Room } // { status?: 'waiting' | 'playing' } cancel or resign
+  'GET /api/admin/users': { users: ManagedUser[]; total: number } // ?q=&offset=0&limit=50 (max 100)
+  'PATCH /api/admin/users/:id': { user: ManagedUser } // { status: Status }
+  'DELETE /api/admin/users/:id': { ok: true }
+}

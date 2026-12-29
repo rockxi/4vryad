@@ -1,0 +1,56 @@
+.board-scene,
+.flat-board {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.flat-board {
+  display: grid;
+  place-items: center;
+  touch-action: manipulation;
+  container-type: size;
+}
+.flat-board > div {
+  width: 94cqmin;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  grid-template-rows: repeat(5, 1fr);
+  gap: 3.2cqmin;
+  border-radius: 6%;
+  padding: 4cqmin;
+  background: linear-gradient(135deg, #fff, #daeaff);
+  box-shadow: 0 1.7cqmin 0 #95b0d8;
+}
+.flat-board button {
+  display: grid;
+  position: relative;
+  justify-items: center;
+  border-radius: 50%;
+  border: 1.1cqmin solid;
+  background: #eef6ff;
+  box-shadow: inset 0 0.65cqmin 1cqmin #3d537840;
+  padding: 0;
+  aspect-ratio: 1;
+  opacity: 1;
+}
+.flat-board button:enabled:hover {
+  background: #bce1ff;
+}
+.flat-board button span {
+  position: absolute;
+  aspect-ratio: 1;
+  box-shadow:
+    inset 0 0 0 0.5cqmin #7590ab33,
+    0 0.7cqmin 0.5cqmin #223c5d59;
+  border: 1px solid #56728c88;
+  background: linear-gradient(120deg, #fff, #e4ecf7);
+}
+.flat-board button span.black {
+  background: linear-gradient(120deg, #414858, #121923);
+}
